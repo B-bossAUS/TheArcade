@@ -122,7 +122,7 @@ canvas {
 const Account = (() => {
   const KEY = 'arcade_acct', HKEY = 'arcade_acct_h', EXCL = new Set([KEY, HKEY, 'arcade_chat']);
   const ls = window.localStorage;
-  let needQ = false, acct = null, H = {}, timer = null, busy = false, offline = false, overlay = null;
+  let isAdmin = false, needQ = false, acct = null, H = {}, timer = null, busy = false, offline = false, overlay = null;
   try { acct = JSON.parse(ls.getItem(KEY) || 'null'); } catch (e) { acct = null; }
   try { H = JSON.parse(ls.getItem(HKEY) || '{}') || {}; } catch (e) { H = {}; }
   const saveAcct = () => { try { if (acct) ls.setItem(KEY, JSON.stringify(acct)); else ls.removeItem(KEY); } catch (e) {} };
@@ -160,7 +160,7 @@ const Account = (() => {
     return changed;
   }
   async function pull(reloadOk) {
-    const r = await api('GET', '/api/me'); acct.user = r.user; needQ = r.hasQ === false;
+    const r = await api('GET', '/api/me'); acct.user = r.user; needQ = r.hasQ === false; isAdmin = !!r.admin;
     if (String(r.updated) !== String(acct.stamp)) {
       const changed = merge(r.data, false); acct.stamp = r.updated; saveAcct();
       const cur = snap(); const h = {}; for (const k in r.data) if (k in cur && cur[k] === r.data[k]) h[k] = hash(cur[k]); H = Object.assign({}, H, h); saveH();
@@ -287,6 +287,31 @@ const QS = ['What was your first pet\'s name?', 'What is your favourite food?', 
     }
     go.onclick = save; a.addEventListener('keydown', e => { if (e.key === 'Enter') save(); }); setTimeout(() => a.focus(), 50);
   }
+
+  function playersPanel() {
+    css(); const old = document.getElementById('acct-pl'); if (old) old.remove();
+    const o = document.createElement('div'); o.id = 'acct-pl'; o.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(2,1,10,.96);color:#fff;font-family:monospace;overflow:auto;padding:16px;box-sizing:border-box';
+    o.innerHTML = '<div style="max-width:760px;margin:0 auto"><div style="display:flex;justify-content:space-between;align-items:center"><div style="font-size:22px;color:#7ad8ff;letter-spacing:3px;text-shadow:0 0 12px #7ad8ff">PLAYERS</div><button id="pl-x" style="padding:8px 16px;border:2px solid #aaa;border-radius:10px;background:none;color:#ccc;font:bold 13px monospace;cursor:pointer">CLOSE</button></div><div id="pl-b" style="margin-top:14px;color:#9ab">loading...</div></div>';
+    document.body.appendChild(o); ['keydown', 'keyup', 'keypress'].forEach(t => o.addEventListener(t, e => e.stopPropagation())); o.querySelector('#pl-x').onclick = () => o.remove();
+    const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+    api('GET', '/api/admin/players').then(r => {
+      const P = r.players, DAY = 86400000, fmt = t => t ? new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '-';
+      const played = P.filter(p => p.saved > 3), week = P.filter(p => r.now - p.last < 7 * DAY).length, today = P.filter(p => r.now - p.last < DAY).length;
+      const days = 30, start = new Date(r.now); start.setHours(0, 0, 0, 0); const t0 = start.getTime() - (days - 1) * DAY, buckets = new Array(days).fill(0); let before = 0;
+      P.forEach(p => { if (p.created < t0) before++; else buckets[Math.min(days - 1, Math.floor((p.created - t0) / DAY))]++; });
+      const cum = []; let run = before; buckets.forEach(n => { run += n; cum.push(run); }); const mx = Math.max(1, ...cum);
+      const W = 720, Hh = 220, pl = 34, pb = 26, bw = (W - pl) / days;
+      let svg = '<svg viewBox="0 0 ' + W + ' ' + Hh + '" style="width:100%;background:#0a0820;border:2px solid #334;border-radius:12px">';
+      for (let g = 0; g <= 4; g++) { const y = 10 + (Hh - pb - 20) * (1 - g / 4); svg += '<line x1="' + pl + '" x2="' + W + '" y1="' + y + '" y2="' + y + '" stroke="#223"/><text x="4" y="' + (y + 4) + '" fill="#789" font-size="10">' + Math.round(mx * g / 4) + '</text>'; }
+      cum.forEach((c, i) => { const h = (Hh - pb - 20) * c / mx, x = pl + i * bw + 1; svg += '<rect x="' + x + '" y="' + (Hh - pb - h) + '" width="' + (bw - 2) + '" height="' + h + '" fill="#7ad8ff" opacity=".85"/>'; if (buckets[i]) svg += '<text x="' + (x + (bw - 2) / 2) + '" y="' + (Hh - pb - h - 3) + '" fill="#66ff99" font-size="9" text-anchor="middle">+' + buckets[i] + '</text>'; });
+      [0, 10, 20, 29].forEach(i => { svg += '<text x="' + (pl + i * bw) + '" y="' + (Hh - 8) + '" fill="#789" font-size="10">' + new Date(t0 + i * DAY).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }) + '</text>'; }); svg += '</svg>';
+      const stat = (n, l, c) => '<div style="flex:1;min-width:110px;padding:10px;border:2px solid ' + c + ';border-radius:12px;text-align:center"><div style="font-size:26px;color:' + c + '">' + n + '</div><div style="font-size:10px;color:#9ab">' + l + '</div></div>';
+      let rows = P.map(p => '<tr><td style="padding:5px 8px;color:#7ad8ff">' + esc(p.name) + '</td><td style="padding:5px 8px">' + fmt(p.created) + '</td><td style="padding:5px 8px">' + fmt(p.last) + '</td><td style="padding:5px 8px;text-align:right">' + p.saved + '</td></tr>').join('');
+      o.querySelector('#pl-b').innerHTML = '<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:14px">' + stat(P.length, 'EVER SIGNED UP', '#ffd24a') + stat(played.length, 'HAVE PLAYED', '#66ff99') + stat(week, 'ACTIVE THIS WEEK', '#7ad8ff') + stat(today, 'ACTIVE TODAY', '#ff66cc') + '</div>' +
+        '<div style="font-size:12px;color:#9ab;margin-bottom:6px">Total players over the last 30 days (green = new that day)</div>' + svg +
+        '<div style="font-size:12px;color:#9ab;margin:16px 0 6px">Everyone (most recently active first)</div><table style="width:100%;border-collapse:collapse;font-size:12px"><tr style="color:#9ab;text-align:left"><th style="padding:5px 8px">USERNAME</th><th style="padding:5px 8px">JOINED</th><th style="padding:5px 8px">LAST PLAYED</th><th style="padding:5px 8px;text-align:right">SAVED ITEMS</th></tr>' + rows + '</table>';
+    }).catch(e => { o.querySelector('#pl-b').textContent = e.status ? e.message : 'Cannot reach the server.'; });
+  }
   async function boot() {
     if (!acct || !acct.token) { whenBody(() => gate()); return; }
     whenBody(() => mini('loading your account...'));
@@ -300,7 +325,7 @@ const QS = ['What was your first pet\'s name?', 'What is your favourite food?', 
     try { ls.clear(); sessionStorage.clear(); } catch (e) {} location.reload();
   }
   boot();
-  return { user: () => (acct ? acct.user : null), logout, push, isOffline: () => offline };
+  return { user: () => (acct ? acct.user : null), isAdmin: () => isAdmin, players: playersPanel, logout, push, isOffline: () => offline };
 })();
 
 </script>
@@ -12555,7 +12580,7 @@ const Hub = (() => {
     txt('ROOM CHAT', 140, 268, 15, '#fff', 'left', true); txt('show chat from other players', 140, 284, 10, 'rgba(255,255,255,0.45)'); button(450, 248, 110, 32, SET.chat ? 'ON' : 'OFF', SET.chat ? '#66ff99' : '#ff6677', () => { SET.chat = !SET.chat; saveSettings(); });
     txt('PHONE CONTROLS', 140, 318, 15, '#fff', 'left', true); txt('on-screen buttons (auto = phones only)', 140, 334, 10, 'rgba(255,255,255,0.45)'); button(450, 298, 110, 32, SET.touch.toUpperCase(), '#ffd24a', () => { SET.touch = SET.touch === 'auto' ? 'on' : SET.touch === 'on' ? 'off' : 'auto'; saveSettings(); });
     button(600, 98, 110, 32, 'MUSIC ♪', '#ff66cc', () => open('music')); button(600, 148, 110, 32, 'COLOUR', SET.col >= 0 ? PAL[SET.col] : '#7ad8ff', () => open('colour'));
-    if (typeof Account !== 'undefined' && Account.user()) { button(600, 198, 110, 32, 'LOG OUT', '#ff6677', () => Account.logout()); txt('signed in as', 655, 246, 9, 'rgba(255,255,255,0.45)', 'center'); txt(Account.user(), 655, 260, 11, '#7ad8ff', 'center', true); }
+    if (typeof Account !== 'undefined' && Account.user()) { button(600, 198, 110, 32, 'LOG OUT', '#ff6677', () => Account.logout()); txt('signed in as', 655, 246, 9, 'rgba(255,255,255,0.45)', 'center'); txt(Account.user(), 655, 260, 11, '#7ad8ff', 'center', true); if (Account.isAdmin && Account.isAdmin()) button(600, 290, 110, 32, 'PLAYERS', '#66ff99', () => Account.players()); }
     button(30, 354, 110, 32, 'BACK', '#aaaaaa', close);
   }
   function drawStats() {

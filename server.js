@@ -51,6 +51,10 @@ const store = (() => {
     ready: () => ready,
     live: () => !!users || !MONGO_URI,
     async delSessionsFor(user) { if (sessions) await sessions.deleteMany({ user }); else for (const [k, v] of mem.sessions) if (v.user === user) mem.sessions.delete(k); },
+    async allUsers() {
+      if (users) return await users.aggregate([{ $project: { name: 1, created: 1, updated: 1, saved: { $size: { $objectToArray: { $ifNull: ['$data', {}] } } } } }]).toArray();
+      return [...mem.users.values()].map(u => ({ _id: u._id, name: u.name, created: u.created, updated: u.updated, saved: Object.keys(u.data || {}).length }));
+    },
     async getUser(id) { return users ? await users.findOne({ _id: id }) : memUser(id); },
     async createUser(doc) { if (users) { try { await users.insertOne(doc); return true; } catch (e) { if (e && e.code === 11000) return false; throw e; } } if (mem.users.has(doc._id)) return false; mem.users.set(doc._id, doc); return true; },
     async patchUser(id, set, unset) {
@@ -66,6 +70,7 @@ const scrypt = (pw, salt) => new Promise((ok, no) => crypto.scrypt(pw, salt, 32,
 const normA = a => String(a || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const cleanQ = q => String(q || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 80);
 async function qFields(q, a) { const salt = crypto.randomBytes(16), h = await scrypt(normA(a), salt); return { q, qsalt: salt.toString('hex'), qhash: h.toString('hex'), qtries: 0, qlock: 0 }; }
+const ADMINS = (process.env.ADMIN_USERS || 'emotionalfly8583,bbossaus,b_bossaus').toLowerCase().split(',').map(x => x.trim()).filter(Boolean);
 const tries = new Map();   // ip -> [timestamps] (login/register rate limit)
 function limited(ip) { const now = Date.now(), a = (tries.get(ip) || []).filter(t => now - t < 60000); a.push(now); tries.set(ip, a); if (tries.size > 5000) tries.clear(); return a.length > 12; }
 function readBody(req, max) { return new Promise((ok, no) => { let n = 0; const ch = []; req.on('data', c => { n += c.length; if (n > max) { no(new Error('too big')); req.destroy(); } else ch.push(c); }); req.on('end', () => ok(Buffer.concat(ch).toString('utf8'))); req.on('error', no); }); }
@@ -121,13 +126,18 @@ async function api(req, res, url) {
       return jsend(res, 200, { token, user: u.name, updated: u.updated, data: decodeData(u.data), empty: !Object.keys(u.data || {}).length });
     }
     const a = await authed(req); if (!a) return jsend(res, 401, { error: 'Please log in again.' });
-    if (req.method === 'GET' && url === '/api/me') return jsend(res, 200, { user: a.u.name, updated: a.u.updated, hasQ: !!a.u.qhash, data: decodeData(a.u.data) });
+    if (req.method === 'GET' && url === '/api/me') return jsend(res, 200, { user: a.u.name, updated: a.u.updated, hasQ: !!a.u.qhash, admin: ADMINS.includes(a.u._id), data: decodeData(a.u.data) });
     if (req.method === 'GET' && url === '/api/stamp') return jsend(res, 200, { user: a.u.name, updated: a.u.updated });
     if (req.method === 'PUT' && url === '/api/data') {
       let b; try { b = JSON.parse(await readBody(req, MAX_DATA + 4096)); } catch (e) { return jsend(res, 400, { error: 'Bad request.' }); }
       const set = {}, unset = [], clean = cleanSet(b.set); for (const k in clean) set['data.' + encKey(k)] = clean[k];
       if (Array.isArray(b.del)) b.del.slice(0, 500).forEach(k => { if (typeof k === 'string' && k.length < 120) unset.push('data.' + encKey(k)); });
       const updated = Date.now(); set.updated = updated; await store.patchUser(a.u._id, set, unset); return jsend(res, 200, { updated });
+    }
+    if (req.method === 'GET' && url === '/api/admin/players') {
+      if (!ADMINS.includes(a.u._id)) return jsend(res, 403, { error: 'Not allowed.' });
+      const all = (await store.allUsers()).map(u => ({ name: u.name, created: u.created || 0, last: u.updated || 0, saved: u.saved || 0 })).sort((x, y) => y.last - x.last);
+      return jsend(res, 200, { now: Date.now(), players: all });
     }
     if (req.method === 'POST' && url === '/api/question') {
       let b; try { b = JSON.parse(await readBody(req, 4096)); } catch (e) { return jsend(res, 400, { error: 'Bad request.' }); }
