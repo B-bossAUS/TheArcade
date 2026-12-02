@@ -122,7 +122,7 @@ canvas {
 const Account = (() => {
   const KEY = 'arcade_acct', HKEY = 'arcade_acct_h', EXCL = new Set([KEY, HKEY, 'arcade_chat']);
   const ls = window.localStorage;
-  let acct = null, H = {}, timer = null, busy = false, offline = false, overlay = null;
+  let needEmail = false, acct = null, H = {}, timer = null, busy = false, offline = false, overlay = null;
   try { acct = JSON.parse(ls.getItem(KEY) || 'null'); } catch (e) { acct = null; }
   try { H = JSON.parse(ls.getItem(HKEY) || '{}') || {}; } catch (e) { H = {}; }
   const saveAcct = () => { try { if (acct) ls.setItem(KEY, JSON.stringify(acct)); else ls.removeItem(KEY); } catch (e) {} };
@@ -160,7 +160,7 @@ const Account = (() => {
     return changed;
   }
   async function pull(reloadOk) {
-    const r = await api('GET', '/api/me'); acct.user = r.user;
+    const r = await api('GET', '/api/me'); acct.user = r.user; needEmail = r.hasEmail === false;
     if (String(r.updated) !== String(acct.stamp)) {
       const changed = merge(r.data, false); acct.stamp = r.updated; saveAcct();
       const cur = snap(); const h = {}; for (const k in r.data) if (k in cur && cur[k] === r.data[k]) h[k] = hash(cur[k]); H = Object.assign({}, H, h); saveH();
@@ -191,7 +191,10 @@ const Account = (() => {
 #acct .go:disabled{opacity:.5;cursor:wait}
 #acct .err{min-height:18px;margin-top:10px;font-size:12px;color:#ff6677}
 #acct .note{margin-top:8px;font-size:10px;color:rgba(255,255,255,.4);line-height:1.5}
-#acct a{color:#7ad8ff;cursor:pointer;text-decoration:underline}`;
+#acct a{color:#7ad8ff;cursor:pointer;text-decoration:underline}
+#acct input[type=email]{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:9px;border:2px solid #445;background:#0d0a25;color:#fff;font:16px monospace;outline:none}
+#acct input[type=email]:focus{border-color:#7ad8ff;box-shadow:0 0 10px rgba(122,216,255,.4)}
+#acct .lnk{margin-top:12px;font-size:12px}`;
     document.head.appendChild(s);
   }
   function hide() { if (overlay) { overlay.remove(); overlay = null; } }
@@ -207,16 +210,17 @@ const Account = (() => {
     overlay.innerHTML = '<div class="box"><h1>ARCADE</h1><div class="sub">log in to save your progress on every device</div>' +
       '<div class="tabs"><button class="tab" data-m="login">LOG IN</button><button class="tab" data-m="register">NEW ACCOUNT</button></div>' +
       '<label>USERNAME</label><input type="text" id="acct-u" maxlength="16" autocomplete="username" autocapitalize="none" spellcheck="false">' +
+      '<div id="acct-em" style="display:none"><label>EMAIL (to reset your password)</label><input type="email" id="acct-m" maxlength="120" autocomplete="email" autocapitalize="none" spellcheck="false"><label>TYPE EMAIL AGAIN</label><input type="email" id="acct-m2" maxlength="120" autocapitalize="none" spellcheck="false"></div>' +
       '<label>PASSWORD</label><input type="password" id="acct-p" maxlength="64" autocomplete="current-password">' +
       '<div class="show"><input type="checkbox" id="acct-s"><label for="acct-s" style="margin:0">show password</label></div>' +
-      '<button class="go" id="acct-go">LOG IN</button><div class="err" id="acct-e"></div><div class="note" id="acct-n"></div></div>';
+      '<button class="go" id="acct-go">LOG IN</button><div class="lnk" id="acct-f"><a id="acct-fa">forgot password?</a></div><div class="err" id="acct-e"></div><div class="note" id="acct-n"></div></div>';
     document.body.appendChild(overlay);
     ['keydown', 'keyup', 'keypress'].forEach(t => overlay.addEventListener(t, e => e.stopPropagation()));
-    const $ = id => overlay.querySelector(id), u = $('#acct-u'), p = $('#acct-p'), go = $('#acct-go'), err = $('#acct-e'), note = $('#acct-n');
+    const $ = id => overlay.querySelector(id), u = $('#acct-u'), p = $('#acct-p'), em = $('#acct-m'), em2 = $('#acct-m2'), go = $('#acct-go'), err = $('#acct-e'), note = $('#acct-n');
     function setMode(m) {
       mode = m; overlay.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.m === m)); go.textContent = m === 'login' ? 'LOG IN' : 'CREATE ACCOUNT'; err.textContent = '';
-      p.autocomplete = m === 'login' ? 'current-password' : 'new-password';
-      note.innerHTML = m === 'login' ? 'Logging in loads your saved progress onto this device.<br>No account yet? Tap NEW ACCOUNT.' : 'Pick a username (3 to 16 letters, numbers or _) and a password you will remember.<br>Do not use your real name. If this device already has progress, it is saved to your new account.';
+      p.autocomplete = m === 'login' ? 'current-password' : 'new-password'; $('#acct-em').style.display = m === 'login' ? 'none' : 'block'; $('#acct-f').style.display = m === 'login' ? 'block' : 'none';
+      note.innerHTML = m === 'login' ? 'Logging in loads your saved progress onto this device.<br>No account yet? Tap NEW ACCOUNT.' : 'Pick a username (3 to 16 letters, numbers or _) and a password you will remember. Do not use your real name.<br>Use an email you can open (ask a parent). It is only used to send a code if you forget your password.<br> If this device already has progress, it is saved to your new account.';
     }
     overlay.querySelectorAll('.tab').forEach(t => { t.onclick = () => setMode(t.dataset.m); });
     $('#acct-s').onchange = e => { p.type = e.target.checked ? 'text' : 'password'; };
@@ -226,7 +230,7 @@ const Account = (() => {
       go.disabled = true; const label = go.textContent; go.textContent = '...';
       try {
         let r;
-        if (mode === 'register') { const local = snap(); r = await api('POST', '/api/register', { user: name, pass, data: local }); acct = { token: r.token, user: r.user, stamp: r.updated }; H = hashes(local); try { if (!ls.getItem('arcadeName')) ls.setItem('arcadeName', r.user.slice(0, 12)); } catch (e) {} }
+        if (mode === 'register') { const mail = em.value.trim(); if (!mail) throw Object.assign(new Error('Type your email.'), { status: 400 }); if (mail.toLowerCase() !== em2.value.trim().toLowerCase()) throw Object.assign(new Error('The two emails are not the same.'), { status: 400 }); const local = snap(); r = await api('POST', '/api/register', { user: name, pass, email: mail, data: local }); acct = { token: r.token, user: r.user, stamp: r.updated }; H = hashes(local); try { if (!ls.getItem('arcadeName')) ls.setItem('arcadeName', r.user.slice(0, 12)); } catch (e) {} }
         else {
           r = await api('POST', '/api/login', { user: name, pass }); acct = { token: r.token, user: r.user, stamp: r.updated };
           if (r.empty) { H = {}; } else { merge(r.data, true); H = hashes(r.data); }
@@ -234,13 +238,59 @@ const Account = (() => {
         saveAcct(); saveH(); if (mode === 'register' || r.empty) { await push(false); } sessionStorage.setItem('arcade_rl', '1'); location.reload();
       } catch (e) { err.textContent = e.status ? e.message : 'Cannot reach the server. Check your internet and try again.'; go.disabled = false; go.textContent = label; }
     }
-    go.onclick = submit; [u, p].forEach(el => el.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); }));
+    go.onclick = submit; [u, p, em, em2].forEach(el => el.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); }));
+    $('#acct-fa').onclick = () => resetGate();
     setMode(mode); setTimeout(() => u.focus(), 50);
+  }
+
+  function finish(r) {
+    acct = { token: r.token, user: r.user, stamp: r.updated };
+    if (r.empty) { H = {}; } else { merge(r.data, true); H = hashes(r.data); }
+    saveAcct(); saveH(); sessionStorage.setItem('arcade_rl', '1'); location.reload();
+  }
+  function card(html) {
+    css(); hide(); overlay = document.createElement('div'); overlay.id = 'acct'; overlay.innerHTML = '<div class="box"><h1>ARCADE</h1>' + html + '</div>'; document.body.appendChild(overlay);
+    ['keydown', 'keyup', 'keypress'].forEach(t => overlay.addEventListener(t, e => e.stopPropagation())); return s => overlay.querySelector(s);
+  }
+  function resetGate(prefill) {
+    const $ = card('<div class="sub">reset your password</div><label>EMAIL YOU SIGNED UP WITH</label><input type="email" id="r-m" maxlength="120" autocapitalize="none" spellcheck="false"><button class="go" id="r-go">SEND ME A CODE</button><div class="err" id="r-e"></div><div class="lnk"><a id="r-b">back to log in</a></div>');
+    const m = $('#r-m'), go = $('#r-go'), err = $('#r-e'); if (prefill) m.value = prefill;
+    $('#r-b').onclick = () => gate('login');
+    async function send() {
+      err.textContent = ''; const mail = m.value.trim(); if (!mail) { err.textContent = 'Type your email.'; return; }
+      go.disabled = true; go.textContent = '...';
+      try { await api('POST', '/api/reset/request', { email: mail }); codeGate(mail); }
+      catch (e) { err.textContent = e.status ? e.message : 'Cannot reach the server. Try again.'; go.disabled = false; go.textContent = 'SEND ME A CODE'; }
+    }
+    go.onclick = send; m.addEventListener('keydown', e => { if (e.key === 'Enter') send(); }); setTimeout(() => m.focus(), 50);
+  }
+  function codeGate(mail) {
+    const $ = card('<div class="sub">if that email has an account, a 6 digit code is on its way.<br>It can take a minute. Check spam too.</div><label>6 DIGIT CODE</label><input type="text" id="c-c" maxlength="6" inputmode="numeric" autocomplete="one-time-code"><label>NEW PASSWORD</label><input type="password" id="c-p" maxlength="64" autocomplete="new-password"><button class="go" id="c-go">SET NEW PASSWORD</button><div class="err" id="c-e"></div><div class="lnk"><a id="c-r">send a new code</a> &nbsp;|&nbsp; <a id="c-b">back</a></div>');
+    const c = $('#c-c'), p = $('#c-p'), go = $('#c-go'), err = $('#c-e');
+    $('#c-b').onclick = () => gate('login'); $('#c-r').onclick = () => resetGate(mail);
+    async function done() {
+      err.textContent = ''; if (c.value.replace(/\D/g, '').length !== 6) { err.textContent = 'Type the 6 digit code from the email.'; return; } if (p.value.length < 4) { err.textContent = 'Password must be at least 4 characters.'; return; }
+      go.disabled = true; go.textContent = '...';
+      try { finish(await api('POST', '/api/reset/confirm', { email: mail, code: c.value, pass: p.value })); }
+      catch (e) { err.textContent = e.status ? e.message : 'Cannot reach the server. Try again.'; go.disabled = false; go.textContent = 'SET NEW PASSWORD'; }
+    }
+    go.onclick = done; [c, p].forEach(el => el.addEventListener('keydown', e => { if (e.key === 'Enter') done(); })); setTimeout(() => c.focus(), 50);
+  }
+  function emailGate() {
+    const $ = card('<div class="sub">add your email so you can reset your password if you forget it</div><label>EMAIL</label><input type="email" id="e-m" maxlength="120" autocapitalize="none" spellcheck="false"><label>TYPE EMAIL AGAIN</label><input type="email" id="e-m2" maxlength="120" autocapitalize="none" spellcheck="false"><button class="go" id="e-go">SAVE EMAIL</button><div class="err" id="e-e"></div><div class="lnk"><a id="e-s">ask me later</a></div>');
+    const m = $('#e-m'), m2 = $('#e-m2'), go = $('#e-go'), err = $('#e-e'); $('#e-s').onclick = hide;
+    async function save() {
+      err.textContent = ''; const a = m.value.trim(); if (!a) { err.textContent = 'Type your email.'; return; } if (a.toLowerCase() !== m2.value.trim().toLowerCase()) { err.textContent = 'The two emails are not the same.'; return; }
+      go.disabled = true; go.textContent = '...';
+      try { await api('POST', '/api/email', { email: a }); needEmail = false; hide(); }
+      catch (e) { err.textContent = e.status ? e.message : 'Cannot reach the server. Try again.'; go.disabled = false; go.textContent = 'SAVE EMAIL'; }
+    }
+    go.onclick = save; [m, m2].forEach(el => el.addEventListener('keydown', e => { if (e.key === 'Enter') save(); })); setTimeout(() => m.focus(), 50);
   }
   async function boot() {
     if (!acct || !acct.token) { whenBody(() => gate()); return; }
     whenBody(() => mini('loading your account...'));
-    try { const ok = await pull(true); if (!ok) return; sessionStorage.removeItem('arcade_rl'); hide(); startSync(); }
+    try { const ok = await pull(true); if (!ok) return; sessionStorage.removeItem('arcade_rl'); hide(); startSync(); if (needEmail) whenBody(emailGate); }
     catch (e) { if (e.status === 401) { acct = null; saveAcct(); whenBody(() => gate()); } else if (e.status === 503) { whenBody(() => mini('The account server is not ready yet. Try again in a minute.', true)); } else { whenBody(() => mini('Cannot reach the server.', true)); } }
   }
   function whenBody(f) { if (document.body) f(); else document.addEventListener('DOMContentLoaded', f); }

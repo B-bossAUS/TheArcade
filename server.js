@@ -43,13 +43,16 @@ const store = (() => {
     const client = new MongoClient(MONGO_URI, { serverSelectionTimeoutMS: 10000 });
     ready = client.connect().then(async () => {
       const db = client.db(process.env.MONGODB_DB || 'arcade'); users = db.collection('users'); sessions = db.collection('sessions');
-      await sessions.createIndex({ created: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 180 }); console.log('accounts: connected to MongoDB');
+      await sessions.createIndex({ created: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 180 });
+      try { await users.createIndex({ email: 1 }, { unique: true, sparse: true }); } catch (e) { console.log('accounts: email index: ' + e.message); } console.log('accounts: connected to MongoDB');
     }).catch(e => { console.log('accounts: MongoDB connection FAILED: ' + e.message); users = null; sessions = null; });
   } else console.log('accounts: MONGODB_URI not set, so accounts are kept in memory only (they are lost when the server restarts)');
   const memUser = id => mem.users.get(id) || null;
   return {
     ready: () => ready,
     live: () => !!users || !MONGO_URI,
+    async findByEmail(em) { if (users) return await users.findOne({ email: em }); for (const u of mem.users.values()) if (u.email === em) return u; return null; },
+    async delSessionsFor(user) { if (sessions) await sessions.deleteMany({ user }); else for (const [k, v] of mem.sessions) if (v.user === user) mem.sessions.delete(k); },
     async getUser(id) { return users ? await users.findOne({ _id: id }) : memUser(id); },
     async createUser(doc) { if (users) { try { await users.insertOne(doc); return true; } catch (e) { if (e && e.code === 11000) return false; throw e; } } if (mem.users.has(doc._id)) return false; mem.users.set(doc._id, doc); return true; },
     async patchUser(id, set, unset) {
@@ -62,6 +65,20 @@ const store = (() => {
   };
 })();
 const scrypt = (pw, salt) => new Promise((ok, no) => crypto.scrypt(pw, salt, 32, (e, k) => (e ? no(e) : ok(k))));
+const EMAIL_RE = /^[^\s@,;<>()"']{1,64}@[A-Za-z0-9.-]{1,200}\.[A-Za-z]{2,24}$/;
+const cleanEmail = e => String(e || '').trim().toLowerCase();
+const MAIL_KEY = process.env.BREVO_API_KEY || '', MAIL_FROM = process.env.MAIL_FROM || '', MAIL_URL = process.env.MAIL_API_URL || 'https://api.brevo.com/v3/smtp/email';
+const mailReady = () => !!(MAIL_KEY && MAIL_FROM);
+function sendMail(to, subject, text) {
+  return new Promise((ok, no) => {
+    let u; try { u = new URL(MAIL_URL); } catch (e) { return no(e); }
+    const body = JSON.stringify({ sender: { name: 'The Arcade', email: MAIL_FROM }, to: [{ email: to }], subject, textContent: text });
+    const r = (u.protocol === 'http:' ? require('http') : require('https')).request({ hostname: u.hostname, port: u.port || undefined, path: u.pathname, method: 'POST', headers: { 'Content-Type': 'application/json', 'api-key': MAIL_KEY, 'Content-Length': Buffer.byteLength(body) }, timeout: 15000 }, resp => {
+      let d = ''; resp.on('data', c => { d += c; }); resp.on('end', () => { if (resp.statusCode >= 200 && resp.statusCode < 300) ok(); else no(new Error('mail ' + resp.statusCode + ' ' + d.slice(0, 200))); });
+    });
+    r.on('timeout', () => r.destroy(new Error('mail timeout'))); r.on('error', no); r.end(body);
+  });
+}
 const tries = new Map();   // ip -> [timestamps] (login/register rate limit)
 function limited(ip) { const now = Date.now(), a = (tries.get(ip) || []).filter(t => now - t < 60000); a.push(now); tries.set(ip, a); if (tries.size > 5000) tries.clear(); return a.length > 12; }
 function readBody(req, max) { return new Promise((ok, no) => { let n = 0; const ch = []; req.on('data', c => { n += c.length; if (n > max) { no(new Error('too big')); req.destroy(); } else ch.push(c); }); req.on('end', () => ok(Buffer.concat(ch).toString('utf8'))); req.on('error', no); }); }
@@ -74,6 +91,32 @@ async function api(req, res, url) {
   await store.ready();
   if (!store.live()) return jsend(res, 503, { error: 'The account database is not connected right now.' });
   try {
+    if (req.method === 'POST' && (url === '/api/reset/request' || url === '/api/reset/confirm')) {
+      if (limited(ip)) return jsend(res, 429, { error: 'Too many tries. Wait a minute and try again.' });
+      let b; try { b = JSON.parse(await readBody(req, 4096)); } catch (e) { return jsend(res, 400, { error: 'Bad request.' }); }
+      const email = cleanEmail(b.email); if (!EMAIL_RE.test(email)) return jsend(res, 400, { error: 'Type the email you signed up with.' });
+      const u = await store.findByEmail(email);
+      if (url === '/api/reset/request') {
+        if (!mailReady()) return jsend(res, 503, { error: 'Password reset by email is not set up on this server yet.' });
+        if (u && !(u.reset && Date.now() - (u.reset.sent || 0) < 45000)) {
+          const code = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
+          await store.patchUser(u._id, { reset: { h: sha(u._id + ':' + code), exp: Date.now() + 10 * 60000, tries: 0, sent: Date.now() } }, []);
+          try { await sendMail(email, 'Your Arcade reset code: ' + code, 'Your Arcade password reset code is ' + code + '\n\nYour username is ' + u.name + '.\nThe code works for 10 minutes. If you did not ask for this, ignore this email.'); }
+          catch (e) { console.log('reset email failed: ' + e.message); return jsend(res, 502, { error: 'Could not send the email. Try again in a minute.' }); }
+        }
+        return jsend(res, 200, { ok: true });
+      }
+      const code = String(b.code || '').replace(/\D/g, ''), pw = String(b.pass || '');
+      if (pw.length < 4 || pw.length > 64) return jsend(res, 400, { error: 'Password must be 4 to 64 characters.' });
+      const r = u && u.reset;
+      if (!r || Date.now() > r.exp || r.tries >= 5) return jsend(res, 400, { error: 'That code has expired. Go back and ask for a new one.' });
+      if (code.length !== 6 || sha(u._id + ':' + code) !== r.h) { await store.patchUser(u._id, { reset: Object.assign({}, r, { tries: r.tries + 1 }) }, []); return jsend(res, 400, { error: 'Wrong code. Check your email and try again.' }); }
+      const salt = crypto.randomBytes(16), hash = await scrypt(pw, salt);
+      await store.patchUser(u._id, { salt: salt.toString('hex'), hash: hash.toString('hex'), reset: null, updated: Date.now() }, []);
+      await store.delSessionsFor(u._id);
+      const token = crypto.randomBytes(24).toString('hex'); await store.putSession(sha(token), u._id); const f = await store.getUser(u._id);
+      return jsend(res, 200, { token, user: f.name, updated: f.updated, data: decodeData(f.data), empty: !Object.keys(f.data || {}).length });
+    }
     if (req.method === 'POST' && (url === '/api/register' || url === '/api/login')) {
       if (limited(ip)) return jsend(res, 429, { error: 'Too many tries. Wait a minute and try again.' });
       let b; try { b = JSON.parse(await readBody(req, MAX_DATA + 4096)); } catch (e) { return jsend(res, 400, { error: 'Bad request.' }); }
@@ -82,8 +125,10 @@ async function api(req, res, url) {
       if (pw.length < 4 || pw.length > 64) return jsend(res, 400, { error: 'Password must be 4 to 64 characters.' });
       if (url === '/api/register') {
         const low = id.replace(/[^a-z]/g, ''); if (NAME_BAD.some(w => low.includes(w))) return jsend(res, 400, { error: 'That username is not allowed. Try another one.' });
+        const email = cleanEmail(b.email); if (!EMAIL_RE.test(email) || email.length > 120) return jsend(res, 400, { error: 'Type a real email address (you need it to reset your password).' });
+        if (await store.findByEmail(email)) return jsend(res, 409, { error: 'That email already has an account. Use FORGOT PASSWORD on the log in tab.' });
         const salt = crypto.randomBytes(16), hash = await scrypt(pw, salt), data = {}; const set = cleanSet(b.data); for (const k in set) data[encKey(k)] = set[k];
-        const ok = await store.createUser({ _id: id, name, salt: salt.toString('hex'), hash: hash.toString('hex'), data, created: Date.now(), updated: Date.now() });
+        const ok = await store.createUser({ _id: id, name, email, salt: salt.toString('hex'), hash: hash.toString('hex'), data, created: Date.now(), updated: Date.now() });
         if (!ok) return jsend(res, 409, { error: 'That username is taken. Try another one.' });
         const token = crypto.randomBytes(24).toString('hex'); await store.putSession(sha(token), id); return jsend(res, 200, { token, user: name, updated: (await store.getUser(id)).updated, data: {}, empty: true });
       }
@@ -93,13 +138,19 @@ async function api(req, res, url) {
       return jsend(res, 200, { token, user: u.name, updated: u.updated, data: decodeData(u.data), empty: !Object.keys(u.data || {}).length });
     }
     const a = await authed(req); if (!a) return jsend(res, 401, { error: 'Please log in again.' });
-    if (req.method === 'GET' && url === '/api/me') return jsend(res, 200, { user: a.u.name, updated: a.u.updated, data: decodeData(a.u.data) });
+    if (req.method === 'GET' && url === '/api/me') return jsend(res, 200, { user: a.u.name, updated: a.u.updated, hasEmail: !!a.u.email, data: decodeData(a.u.data) });
     if (req.method === 'GET' && url === '/api/stamp') return jsend(res, 200, { user: a.u.name, updated: a.u.updated });
     if (req.method === 'PUT' && url === '/api/data') {
       let b; try { b = JSON.parse(await readBody(req, MAX_DATA + 4096)); } catch (e) { return jsend(res, 400, { error: 'Bad request.' }); }
       const set = {}, unset = [], clean = cleanSet(b.set); for (const k in clean) set['data.' + encKey(k)] = clean[k];
       if (Array.isArray(b.del)) b.del.slice(0, 500).forEach(k => { if (typeof k === 'string' && k.length < 120) unset.push('data.' + encKey(k)); });
       const updated = Date.now(); set.updated = updated; await store.patchUser(a.u._id, set, unset); return jsend(res, 200, { updated });
+    }
+    if (req.method === 'POST' && url === '/api/email') {
+      let b; try { b = JSON.parse(await readBody(req, 4096)); } catch (e) { return jsend(res, 400, { error: 'Bad request.' }); }
+      const email = cleanEmail(b.email); if (!EMAIL_RE.test(email) || email.length > 120) return jsend(res, 400, { error: 'Type a real email address.' });
+      const o = await store.findByEmail(email); if (o && o._id !== a.u._id) return jsend(res, 409, { error: 'That email is already used by another account.' });
+      await store.patchUser(a.u._id, { email }, []); return jsend(res, 200, { ok: true });
     }
     if (req.method === 'POST' && url === '/api/logout') { await store.delSession(a.th); return jsend(res, 200, { ok: true }); }
     return jsend(res, 404, { error: 'not found' });
