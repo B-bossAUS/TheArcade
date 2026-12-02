@@ -56,7 +56,7 @@ const store = (() => {
       return [...mem.users.values()].map(u => ({ _id: u._id, name: u.name, created: u.created, updated: u.updated, saved: Object.keys(u.data || {}).length }));
     },
     async renameUser(oldId, doc) {
-      if (users) { try { await users.insertOne(doc); } catch (e) { if (e && e.code === 11000) return false; throw e; } await users.deleteOne({ _id: oldId }); await sessions.updateMany({ user: oldId }, { $set: { user: doc._id } }); return true; }
+      if (users) { if (await users.findOne({ _id: doc._id })) return false; try { await users.insertOne(doc); } catch (e) { console.log('rename insert failed: ' + (e && e.message)); if (e && e.code === 11000) return { err: 'duplicate on ' + JSON.stringify((e.keyPattern || e.keyValue || e.message || '')).slice(0, 80) }; throw e; } await users.deleteOne({ _id: oldId }); await sessions.updateMany({ user: oldId }, { $set: { user: doc._id } }); return true; }
       if (mem.users.has(doc._id)) return false; mem.users.set(doc._id, doc); mem.users.delete(oldId); for (const v of mem.sessions.values()) if (v.user === oldId) v.user = doc._id; return true;
     },
     async getUser(id) { return users ? await users.findOne({ _id: id }) : memUser(id); },
@@ -160,7 +160,7 @@ async function api(req, res, url) {
       const low = id.replace(/[^a-z]/g, ''); if (NAME_BAD.some(w => low.includes(w))) return jsend(res, 400, { error: 'That username is not allowed. Try another one.' });
       if (id === a.u._id) { await store.patchUser(a.u._id, { name }, []); return jsend(res, 200, { user: name }); }
       const doc = Object.assign({}, a.u, { _id: id, name, updated: Date.now() });
-      if (!(await store.renameUser(a.u._id, doc))) return jsend(res, 409, { error: 'That username is taken. Try another one.' });
+      const rr = await store.renameUser(a.u._id, doc); if (rr && rr.err) return jsend(res, 500, { error: 'Could not rename: ' + rr.err }); if (!rr) return jsend(res, 409, { error: 'That username is taken. Try another one.' });
       return jsend(res, 200, { user: name, updated: doc.updated });
     }
     if (req.method === 'POST' && url === '/api/question') {
