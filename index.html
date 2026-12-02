@@ -168,6 +168,8 @@ const Account = (() => {
     }
     return true;
   }
+  let pt = null; const origSet = Storage.prototype.setItem;
+  Storage.prototype.setItem = function (k, v) { origSet.call(this, k, v); if (this === ls && acct && timer && !EXCL.has(k) && !pt) pt = setTimeout(() => { pt = null; push(false); }, 3000); };
   function startSync() {
     if (timer) return; timer = setInterval(() => push(false), 15000);
     document.addEventListener('visibilitychange', async () => { if (document.hidden) push(true); else { await push(false); try { await pull(true); } catch (e) {} } });
@@ -7976,7 +7978,7 @@ const NeonCookie = (() => {
     particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.vy += 0.1; p.life--; }); particles = particles.filter(p => p.life > 0);
     if (!golden) { if (--goldenT <= 0) golden = { x: 40 + Math.random() * 340, y: 80 + Math.random() * 280, t: 420, ph: 0 }; }
     else { golden.t--; golden.ph += 0.1; if (golden.t <= 0) { golden = null; goldenT = 900 + Math.random() * 1500; } }
-    if (++saveT > 600) { saveT = 0; save(); }
+    if (++saveT > 180) { saveT = 0; save(); }
   }
 
   function glow(text, x, y, size, col, align, blur) {
@@ -8076,6 +8078,8 @@ const NeonCookie = (() => {
     document.addEventListener('keydown', onKey); canvas.addEventListener('mousemove', onMove); canvas.addEventListener('click', onClick);
     animId = requestAnimationFrame(loop);
   }
+  const flush = () => { if (running) save(); };
+  document.addEventListener('visibilitychange', () => { if (document.hidden) flush(); }); window.addEventListener('pagehide', flush);
   return { start, stop };
 })();
 
