@@ -116,6 +116,145 @@ canvas {
     </div>
   </div>
   <script>
+// ===== account.js =====
+// Accounts: log in / register when the arcade opens, and keep everything saved in localStorage in sync with the server
+// (MongoDB) so your progress follows you to any device. Loaded FIRST, before the games read their saved data.
+const Account = (() => {
+  const KEY = 'arcade_acct', HKEY = 'arcade_acct_h', EXCL = new Set([KEY, HKEY, 'arcade_chat']);
+  const ls = window.localStorage;
+  let acct = null, H = {}, timer = null, busy = false, offline = false, overlay = null;
+  try { acct = JSON.parse(ls.getItem(KEY) || 'null'); } catch (e) { acct = null; }
+  try { H = JSON.parse(ls.getItem(HKEY) || '{}') || {}; } catch (e) { H = {}; }
+  const saveAcct = () => { try { if (acct) ls.setItem(KEY, JSON.stringify(acct)); else ls.removeItem(KEY); } catch (e) {} };
+  const saveH = () => { try { ls.setItem(HKEY, JSON.stringify(H)); } catch (e) {} };
+  const hash = s => { let h = 5381; for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) | 0; return h + ':' + s.length; };
+  function snap() { const o = {}; for (let i = 0; i < ls.length; i++) { const k = ls.key(i); if (!EXCL.has(k)) o[k] = ls.getItem(k); } return o; }
+  function hashes(o) { const h = {}; for (const k in o) h[k] = hash(o[k]); return h; }
+  async function api(method, url, body, keep) {
+    const r = await fetch(url, { method, headers: Object.assign({ 'Content-Type': 'application/json' }, acct && acct.token ? { Authorization: 'Bearer ' + acct.token } : {}), body: body ? JSON.stringify(body) : undefined, keepalive: !!keep });
+    let j = {}; try { j = await r.json(); } catch (e) {}
+    if (!r.ok) { const e = new Error(j.error || 'Something went wrong. Try again.'); e.status = r.status; throw e; }
+    return j;
+  }
+  // ── pushing this device's changes up ──
+  async function push(keep) {
+    if (!acct || busy) return; busy = true;
+    try {
+      const cur = snap(), set = {}, del = []; let size = 0;
+      for (const k in cur) if (H[k] !== hash(cur[k])) { set[k] = cur[k]; size += cur[k].length; }
+      for (const k in H) if (!(k in cur)) del.push(k);
+      if (size > 2.8 * 1024 * 1024) for (const k of Object.keys(set)) { if (size <= 2.8 * 1024 * 1024) break; if (k.startsWith('arcade_rep_')) { size -= set[k].length; delete set[k]; } }
+      if (!Object.keys(set).length && !del.length) { busy = false; return; }
+      if (keep && size > 60000) { busy = false; return; }
+      const r = await api('PUT', '/api/data', { set, del }, keep);
+      for (const k in set) H[k] = hash(set[k]); del.forEach(k => delete H[k]); saveH(); acct.stamp = r.updated; saveAcct(); offline = false;
+    } catch (e) { if (e.status === 401) { acct = null; saveAcct(); location.reload(); } else offline = true; }
+    busy = false;
+  }
+  // ── bringing the server's copy down (keeps anything this device changed and has not sent yet) ──
+  function merge(server, full) {
+    const cur = snap(); let changed = false;
+    if (full) { for (const k in cur) if (!(k in server)) { ls.removeItem(k); changed = true; } }
+    for (const k in server) { const mod = !full && k in cur && H[k] !== hash(cur[k]); if (mod) continue; if (cur[k] !== server[k]) { try { ls.setItem(k, server[k]); } catch (e) {} changed = true; } }
+    if (!full) for (const k in cur) if (!(k in server) && k in H) { ls.removeItem(k); changed = true; }
+    return changed;
+  }
+  async function pull(reloadOk) {
+    const r = await api('GET', '/api/me'); acct.user = r.user;
+    if (String(r.updated) !== String(acct.stamp)) {
+      const changed = merge(r.data, false); acct.stamp = r.updated; saveAcct();
+      const cur = snap(); const h = {}; for (const k in r.data) if (k in cur && cur[k] === r.data[k]) h[k] = hash(cur[k]); H = Object.assign({}, H, h); saveH();
+      if (changed && reloadOk && !sessionStorage.getItem('arcade_rl')) { sessionStorage.setItem('arcade_rl', '1'); location.reload(); return false; }
+    }
+    return true;
+  }
+  function startSync() {
+    if (timer) return; timer = setInterval(() => push(false), 15000);
+    document.addEventListener('visibilitychange', async () => { if (document.hidden) push(true); else { await push(false); try { await pull(true); } catch (e) {} } });
+    window.addEventListener('pagehide', () => push(true));
+  }
+  // ── the login / register screen ──
+  function css() {
+    if (document.getElementById('acct-css')) return; const s = document.createElement('style'); s.id = 'acct-css';
+    s.textContent = `#acct{position:fixed;inset:0;z-index:99999;background:radial-gradient(ellipse at 50% 30%,#1a0b3d 0%,#07041a 60%,#02010a 100%);display:flex;align-items:center;justify-content:center;font-family:monospace;color:#fff;overflow:auto}
+#acct .box{width:min(380px,92vw);padding:22px 24px;border:2px solid #7ad8ff;border-radius:16px;background:rgba(10,8,30,.88);box-shadow:0 0 30px rgba(122,216,255,.35);text-align:center}
+#acct h1{margin:0 0 4px;font-size:34px;letter-spacing:4px;color:#fff;text-shadow:0 0 16px #7ad8ff}
+#acct .sub{font-size:12px;color:rgba(255,255,255,.55);margin-bottom:14px}
+#acct .tabs{display:flex;gap:8px;margin-bottom:14px}
+#acct .tab{flex:1;padding:9px 0;border:2px solid #556;border-radius:10px;background:none;color:#aab;font:bold 13px monospace;cursor:pointer}
+#acct .tab.on{border-color:#66ff99;color:#66ff99;box-shadow:0 0 12px rgba(102,255,153,.35)}
+#acct label{display:block;text-align:left;font-size:11px;color:#9ab;margin:10px 0 4px}
+#acct input[type=text],#acct input[type=password]{width:100%;box-sizing:border-box;padding:11px 12px;border-radius:9px;border:2px solid #445;background:#0d0a25;color:#fff;font:16px monospace;outline:none}
+#acct input:focus{border-color:#7ad8ff;box-shadow:0 0 10px rgba(122,216,255,.4)}
+#acct .show{display:flex;align-items:center;gap:6px;font-size:11px;color:#9ab;margin-top:8px;text-align:left}
+#acct .go{width:100%;margin-top:16px;padding:12px 0;border:2px solid #ffd24a;border-radius:11px;background:rgba(255,210,74,.1);color:#ffd24a;font:bold 16px monospace;cursor:pointer;text-shadow:0 0 8px #ffd24a}
+#acct .go:disabled{opacity:.5;cursor:wait}
+#acct .err{min-height:18px;margin-top:10px;font-size:12px;color:#ff6677}
+#acct .note{margin-top:8px;font-size:10px;color:rgba(255,255,255,.4);line-height:1.5}
+#acct a{color:#7ad8ff;cursor:pointer;text-decoration:underline}`;
+    document.head.appendChild(s);
+  }
+  function hide() { if (overlay) { overlay.remove(); overlay = null; } }
+  function mini(msg, retry) {
+    css(); hide(); overlay = document.createElement('div'); overlay.id = 'acct';
+    overlay.innerHTML = '<div class="box"><h1>ARCADE</h1><div class="sub">' + msg + '</div>' + (retry ? '<button class="go" id="acct-retry">TRY AGAIN</button><div class="note"><a id="acct-off">no internet? play without saving</a></div>' : '') + '</div>';
+    document.body.appendChild(overlay);
+    if (retry) { overlay.querySelector('#acct-retry').onclick = () => { boot(); }; overlay.querySelector('#acct-off').onclick = () => { hide(); offline = true; }; }
+  }
+  function gate(startTab) {
+    css(); hide(); let mode = startTab || 'login';
+    overlay = document.createElement('div'); overlay.id = 'acct';
+    overlay.innerHTML = '<div class="box"><h1>ARCADE</h1><div class="sub">log in to save your progress on every device</div>' +
+      '<div class="tabs"><button class="tab" data-m="login">LOG IN</button><button class="tab" data-m="register">NEW ACCOUNT</button></div>' +
+      '<label>USERNAME</label><input type="text" id="acct-u" maxlength="16" autocomplete="username" autocapitalize="none" spellcheck="false">' +
+      '<label>PASSWORD</label><input type="password" id="acct-p" maxlength="64" autocomplete="current-password">' +
+      '<div class="show"><input type="checkbox" id="acct-s"><label for="acct-s" style="margin:0">show password</label></div>' +
+      '<button class="go" id="acct-go">LOG IN</button><div class="err" id="acct-e"></div><div class="note" id="acct-n"></div></div>';
+    document.body.appendChild(overlay);
+    ['keydown', 'keyup', 'keypress'].forEach(t => overlay.addEventListener(t, e => e.stopPropagation()));
+    const $ = id => overlay.querySelector(id), u = $('#acct-u'), p = $('#acct-p'), go = $('#acct-go'), err = $('#acct-e'), note = $('#acct-n');
+    function setMode(m) {
+      mode = m; overlay.querySelectorAll('.tab').forEach(t => t.classList.toggle('on', t.dataset.m === m)); go.textContent = m === 'login' ? 'LOG IN' : 'CREATE ACCOUNT'; err.textContent = '';
+      p.autocomplete = m === 'login' ? 'current-password' : 'new-password';
+      note.innerHTML = m === 'login' ? 'Logging in loads your saved progress onto this device.<br>No account yet? Tap NEW ACCOUNT.' : 'Pick a username (3 to 16 letters, numbers or _) and a password you will remember.<br>Do not use your real name. If this device already has progress, it is saved to your new account.';
+    }
+    overlay.querySelectorAll('.tab').forEach(t => { t.onclick = () => setMode(t.dataset.m); });
+    $('#acct-s').onchange = e => { p.type = e.target.checked ? 'text' : 'password'; };
+    async function submit() {
+      err.textContent = ''; const name = u.value.trim(), pass = p.value;
+      if (!name || !pass) { err.textContent = 'Type a username and a password.'; return; }
+      go.disabled = true; const label = go.textContent; go.textContent = '...';
+      try {
+        let r;
+        if (mode === 'register') { const local = snap(); r = await api('POST', '/api/register', { user: name, pass, data: local }); acct = { token: r.token, user: r.user, stamp: r.updated }; H = hashes(local); try { if (!ls.getItem('arcadeName')) ls.setItem('arcadeName', r.user.slice(0, 12)); } catch (e) {} }
+        else {
+          r = await api('POST', '/api/login', { user: name, pass }); acct = { token: r.token, user: r.user, stamp: r.updated };
+          if (r.empty) { H = {}; } else { merge(r.data, true); H = hashes(r.data); }
+        }
+        saveAcct(); saveH(); if (mode === 'register' || r.empty) { await push(false); } sessionStorage.setItem('arcade_rl', '1'); location.reload();
+      } catch (e) { err.textContent = e.status ? e.message : 'Cannot reach the server. Check your internet and try again.'; go.disabled = false; go.textContent = label; }
+    }
+    go.onclick = submit; [u, p].forEach(el => el.addEventListener('keydown', e => { if (e.key === 'Enter') submit(); }));
+    setMode(mode); setTimeout(() => u.focus(), 50);
+  }
+  async function boot() {
+    if (!acct || !acct.token) { whenBody(() => gate()); return; }
+    whenBody(() => mini('loading your account...'));
+    try { const ok = await pull(true); if (!ok) return; sessionStorage.removeItem('arcade_rl'); hide(); startSync(); }
+    catch (e) { if (e.status === 401) { acct = null; saveAcct(); whenBody(() => gate()); } else if (e.status === 503) { whenBody(() => mini('The account server is not ready yet. Try again in a minute.', true)); } else { whenBody(() => mini('Cannot reach the server.', true)); } }
+  }
+  function whenBody(f) { if (document.body) f(); else document.addEventListener('DOMContentLoaded', f); }
+  async function logout() {
+    try { await push(false); } catch (e) {}
+    try { await api('POST', '/api/logout'); } catch (e) {}
+    try { ls.clear(); sessionStorage.clear(); } catch (e) {} location.reload();
+  }
+  boot();
+  return { user: () => (acct ? acct.user : null), logout, push, isOffline: () => offline };
+})();
+
+</script>
+  <script>
 // ===== menu.js =====
 function __hs(t, v) { try { if (typeof Hub !== 'undefined') Hub.score(t, v); } catch (e) {} }
 const canvas = document.getElementById('gameCanvas');
@@ -12366,6 +12505,7 @@ const Hub = (() => {
     txt('ROOM CHAT', 140, 268, 15, '#fff', 'left', true); txt('show chat from other players', 140, 284, 10, 'rgba(255,255,255,0.45)'); button(450, 248, 110, 32, SET.chat ? 'ON' : 'OFF', SET.chat ? '#66ff99' : '#ff6677', () => { SET.chat = !SET.chat; saveSettings(); });
     txt('PHONE CONTROLS', 140, 318, 15, '#fff', 'left', true); txt('on-screen buttons (auto = phones only)', 140, 334, 10, 'rgba(255,255,255,0.45)'); button(450, 298, 110, 32, SET.touch.toUpperCase(), '#ffd24a', () => { SET.touch = SET.touch === 'auto' ? 'on' : SET.touch === 'on' ? 'off' : 'auto'; saveSettings(); });
     button(600, 98, 110, 32, 'MUSIC ♪', '#ff66cc', () => open('music')); button(600, 148, 110, 32, 'COLOUR', SET.col >= 0 ? PAL[SET.col] : '#7ad8ff', () => open('colour'));
+    if (typeof Account !== 'undefined' && Account.user()) { button(600, 198, 110, 32, 'LOG OUT', '#ff6677', () => Account.logout()); txt('signed in as', 655, 246, 9, 'rgba(255,255,255,0.45)', 'center'); txt(Account.user(), 655, 260, 11, '#7ad8ff', 'center', true); }
     button(30, 354, 110, 32, 'BACK', '#aaaaaa', close);
   }
   function drawStats() {

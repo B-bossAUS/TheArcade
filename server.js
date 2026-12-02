@@ -25,10 +25,92 @@ const GAMES = {
 };
 const BAD = ['fuck', 'shit', 'bitch', 'cunt', 'dick', 'cock', 'penis', 'vagina', 'porn', 'sex', 'nigg', 'fag', 'rape', 'nazi', 'hitler', 'whore', 'slut', 'ass', 'damn', 'piss', 'boob', 'nude'];
 
+
+// ───────────── Accounts: username + password, progress saved in MongoDB so it follows you to any device ─────────────
+const crypto = require('crypto');
+let MongoClient = null; try { ({ MongoClient } = require('mongodb')); } catch (e) {}
+const MONGO_URI = process.env.MONGODB_URI || process.env.MONGO_URL || '';
+const MAX_DATA = 3 * 1024 * 1024;            // biggest saved-progress blob per account
+const USER_RE = /^[A-Za-z0-9_]{3,16}$/;
+const NAME_BAD = BAD.filter(b => !['ass', 'sex', 'damn', 'dick', 'cock'].includes(b));
+const encKey = k => String(k).replace(/%/g, '%25').replace(/\./g, '%2E').replace(/\$/g, '%24');
+const decKey = k => String(k).replace(/%24/g, '$').replace(/%2E/g, '.').replace(/%25/g, '%');
+const sha = t => crypto.createHash('sha256').update(t).digest('hex');
+const store = (() => {
+  const mem = { users: new Map(), sessions: new Map() };
+  let users = null, sessions = null, ready = Promise.resolve();
+  if (MONGO_URI && MongoClient) {
+    const client = new MongoClient(MONGO_URI, { serverSelectionTimeoutMS: 10000 });
+    ready = client.connect().then(async () => {
+      const db = client.db(process.env.MONGODB_DB || 'arcade'); users = db.collection('users'); sessions = db.collection('sessions');
+      await sessions.createIndex({ created: 1 }, { expireAfterSeconds: 60 * 60 * 24 * 180 }); console.log('accounts: connected to MongoDB');
+    }).catch(e => { console.log('accounts: MongoDB connection FAILED: ' + e.message); users = null; sessions = null; });
+  } else console.log('accounts: MONGODB_URI not set, so accounts are kept in memory only (they are lost when the server restarts)');
+  const memUser = id => mem.users.get(id) || null;
+  return {
+    ready: () => ready,
+    live: () => !!users || !MONGO_URI,
+    async getUser(id) { return users ? await users.findOne({ _id: id }) : memUser(id); },
+    async createUser(doc) { if (users) { try { await users.insertOne(doc); return true; } catch (e) { if (e && e.code === 11000) return false; throw e; } } if (mem.users.has(doc._id)) return false; mem.users.set(doc._id, doc); return true; },
+    async patchUser(id, set, unset) {
+      if (users) { const u = {}; if (Object.keys(set).length) u.$set = set; if (unset.length) u.$unset = Object.fromEntries(unset.map(k => [k, ''])); if (!u.$set) u.$set = {}; return await users.updateOne({ _id: id }, u); }
+      const d = mem.users.get(id); if (!d) return; for (const k in set) { if (k.startsWith('data.')) d.data[k.slice(5)] = set[k]; else d[k] = set[k]; } for (const k of unset) if (k.startsWith('data.')) delete d.data[k.slice(5)];
+    },
+    async putSession(th, user) { if (sessions) await sessions.insertOne({ _id: th, user, created: new Date() }); else mem.sessions.set(th, { user }); },
+    async getSession(th) { return sessions ? await sessions.findOne({ _id: th }) : (mem.sessions.get(th) || null); },
+    async delSession(th) { if (sessions) await sessions.deleteOne({ _id: th }); else mem.sessions.delete(th); },
+  };
+})();
+const scrypt = (pw, salt) => new Promise((ok, no) => crypto.scrypt(pw, salt, 32, (e, k) => (e ? no(e) : ok(k))));
+const tries = new Map();   // ip -> [timestamps] (login/register rate limit)
+function limited(ip) { const now = Date.now(), a = (tries.get(ip) || []).filter(t => now - t < 60000); a.push(now); tries.set(ip, a); if (tries.size > 5000) tries.clear(); return a.length > 12; }
+function readBody(req, max) { return new Promise((ok, no) => { let n = 0; const ch = []; req.on('data', c => { n += c.length; if (n > max) { no(new Error('too big')); req.destroy(); } else ch.push(c); }); req.on('end', () => ok(Buffer.concat(ch).toString('utf8'))); req.on('error', no); }); }
+const jsend = (res, code, obj) => { res.writeHead(code, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' }); res.end(JSON.stringify(obj)); };
+function decodeData(d) { const o = {}; for (const k in (d || {})) o[decKey(k)] = d[k]; return o; }
+function cleanSet(set) { const o = {}; let size = 0; if (set && typeof set === 'object') for (const k in set) { const v = set[k]; if (typeof v !== 'string' || k.length > 120) continue; size += v.length + k.length; if (size > MAX_DATA) break; o[k] = v; } return o; }
+async function authed(req) { const m = /^Bearer ([a-f0-9]{48})$/.exec(req.headers.authorization || ''); if (!m) return null; const ss = await store.getSession(sha(m[1])); if (!ss) return null; const u = await store.getUser(ss.user); return u ? { u, th: sha(m[1]) } : null; }
+async function api(req, res, url) {
+  const ip = String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || '').split(',')[0].trim();
+  await store.ready();
+  if (!store.live()) return jsend(res, 503, { error: 'The account database is not connected right now.' });
+  try {
+    if (req.method === 'POST' && (url === '/api/register' || url === '/api/login')) {
+      if (limited(ip)) return jsend(res, 429, { error: 'Too many tries. Wait a minute and try again.' });
+      let b; try { b = JSON.parse(await readBody(req, MAX_DATA + 4096)); } catch (e) { return jsend(res, 400, { error: 'Bad request.' }); }
+      const name = String(b.user || '').trim(), pw = String(b.pass || ''), id = name.toLowerCase();
+      if (!USER_RE.test(name)) return jsend(res, 400, { error: 'Username must be 3 to 16 letters, numbers or _ .' });
+      if (pw.length < 4 || pw.length > 64) return jsend(res, 400, { error: 'Password must be 4 to 64 characters.' });
+      if (url === '/api/register') {
+        const low = id.replace(/[^a-z]/g, ''); if (NAME_BAD.some(w => low.includes(w))) return jsend(res, 400, { error: 'That username is not allowed. Try another one.' });
+        const salt = crypto.randomBytes(16), hash = await scrypt(pw, salt), data = {}; const set = cleanSet(b.data); for (const k in set) data[encKey(k)] = set[k];
+        const ok = await store.createUser({ _id: id, name, salt: salt.toString('hex'), hash: hash.toString('hex'), data, created: Date.now(), updated: Date.now() });
+        if (!ok) return jsend(res, 409, { error: 'That username is taken. Try another one.' });
+        const token = crypto.randomBytes(24).toString('hex'); await store.putSession(sha(token), id); return jsend(res, 200, { token, user: name, updated: (await store.getUser(id)).updated, data: {}, empty: true });
+      }
+      const u = await store.getUser(id); const hash = u ? await scrypt(pw, Buffer.from(u.salt, 'hex')) : null;
+      if (!u || !crypto.timingSafeEqual(hash, Buffer.from(u.hash, 'hex'))) return jsend(res, 401, { error: 'Wrong username or password.' });
+      const token = crypto.randomBytes(24).toString('hex'); await store.putSession(sha(token), id);
+      return jsend(res, 200, { token, user: u.name, updated: u.updated, data: decodeData(u.data), empty: !Object.keys(u.data || {}).length });
+    }
+    const a = await authed(req); if (!a) return jsend(res, 401, { error: 'Please log in again.' });
+    if (req.method === 'GET' && url === '/api/me') return jsend(res, 200, { user: a.u.name, updated: a.u.updated, data: decodeData(a.u.data) });
+    if (req.method === 'GET' && url === '/api/stamp') return jsend(res, 200, { user: a.u.name, updated: a.u.updated });
+    if (req.method === 'PUT' && url === '/api/data') {
+      let b; try { b = JSON.parse(await readBody(req, MAX_DATA + 4096)); } catch (e) { return jsend(res, 400, { error: 'Bad request.' }); }
+      const set = {}, unset = [], clean = cleanSet(b.set); for (const k in clean) set['data.' + encKey(k)] = clean[k];
+      if (Array.isArray(b.del)) b.del.slice(0, 500).forEach(k => { if (typeof k === 'string' && k.length < 120) unset.push('data.' + encKey(k)); });
+      const updated = Date.now(); set.updated = updated; await store.patchUser(a.u._id, set, unset); return jsend(res, 200, { updated });
+    }
+    if (req.method === 'POST' && url === '/api/logout') { await store.delSession(a.th); return jsend(res, 200, { ok: true }); }
+    return jsend(res, 404, { error: 'not found' });
+  } catch (e) { console.log('api error', e && e.message); return jsend(res, 500, { error: 'Server error. Try again.' }); }
+}
+
 const MIME = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.png': 'image/png', '.ico': 'image/x-icon', '.json': 'application/json' };
 const server = http.createServer((req, res) => {
   const url = (req.url || '/').split('?')[0];
   if (url === '/health') { res.writeHead(200); res.end('ok'); return; }
+  if (url.startsWith('/api/')) { api(req, res, url); return; }
   if (url !== '/' && url !== '/index.html') { res.writeHead(404); res.end('not found'); return; }
   const full = path.join(__dirname, 'index.html');
   fs.readFile(full, (err, data) => {
