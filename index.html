@@ -314,6 +314,33 @@ const QS = ['What was your first pet\'s name?', 'What is your favourite food?', 
         '<div style="font-size:12px;color:#9ab;margin:16px 0 6px">Everyone (most recently active first)</div><table style="width:100%;border-collapse:collapse;font-size:12px"><tr style="color:#9ab;text-align:left"><th style="padding:5px 8px">USERNAME</th><th style="padding:5px 8px">JOINED</th><th style="padding:5px 8px">LAST PLAYED</th><th style="padding:5px 8px;text-align:right">SAVED ITEMS</th></tr>' + rows + '</table>';
     }).catch(e => { o.querySelector('#pl-b').textContent = e.status ? e.message : 'Cannot reach the server.'; });
   }
+
+  function accountPanel() {
+    css(); const old = document.getElementById('acct-ap'); if (old) old.remove();
+    const o = document.createElement('div'); o.id = 'acct-ap'; o.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(2,1,10,.96);color:#fff;font-family:monospace;overflow:auto;padding:16px;box-sizing:border-box';
+    const sec = (id, title, fields, btn) => '<div style="margin-top:16px;padding:14px;border:2px solid #334;border-radius:12px;background:rgba(10,8,30,.8)"><div style="color:#ffd24a;font-size:14px;margin-bottom:4px">' + title + '</div>' + fields.map(f => '<div style="font-size:11px;color:#9ab;margin:10px 0 4px">' + f[1] + '</div><input type="' + (f[2] || 'password') + '" id="' + id + f[0] + '" maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false" style="width:100%;box-sizing:border-box;padding:10px;border-radius:9px;border:2px solid #445;background:#0d0a25;color:#fff;font:15px monospace;outline:none">').join('') + '<button id="' + id + 'go" style="width:100%;margin-top:14px;padding:11px;border:2px solid #66ff99;border-radius:10px;background:rgba(102,255,153,.08);color:#66ff99;font:bold 14px monospace;cursor:pointer">' + btn + '</button><div id="' + id + 'e" style="min-height:16px;margin-top:8px;font-size:12px"></div></div>';
+    o.innerHTML = '<div style="max-width:420px;margin:0 auto"><div style="display:flex;justify-content:space-between;align-items:center"><div style="font-size:22px;color:#7ad8ff;letter-spacing:3px;text-shadow:0 0 12px #7ad8ff">MY ACCOUNT</div><button id="ap-x" style="padding:8px 16px;border:2px solid #aaa;border-radius:10px;background:none;color:#ccc;font:bold 13px monospace;cursor:pointer">CLOSE</button></div>' +
+      '<div style="margin-top:8px;font-size:12px;color:#9ab">signed in as <span style="color:#7ad8ff" id="ap-n"></span></div>' +
+      sec('u', 'CHANGE USERNAME', [['n', 'NEW USERNAME (3 to 16 letters, numbers or _)', 'text'], ['p', 'YOUR PASSWORD']], 'CHANGE USERNAME') +
+      sec('w', 'CHANGE PASSWORD', [['c', 'CURRENT PASSWORD'], ['n', 'NEW PASSWORD'], ['r', 'NEW PASSWORD AGAIN']], 'CHANGE PASSWORD') + '</div>';
+    document.body.appendChild(o); ['keydown', 'keyup', 'keypress'].forEach(t => o.addEventListener(t, e => e.stopPropagation()));
+    const $ = id => o.querySelector('#' + id); $('ap-n').textContent = acct ? acct.user : ''; $('ap-x').onclick = () => o.remove();
+    function wire(pre, run) {
+      const go = $(pre + 'go'), e = $(pre + 'e'), label = go.textContent;
+      go.onclick = async () => { e.style.color = '#ff6677'; e.textContent = ''; go.disabled = true; go.textContent = '...';
+        try { const msg = await run(); e.style.color = '#66ff99'; e.textContent = msg; } catch (x) { e.style.color = '#ff6677'; e.textContent = x.status ? x.message : (x.message || 'Cannot reach the server.'); }
+        go.disabled = false; go.textContent = label; };
+    }
+    wire('u', async () => {
+      const n = $('un').value.trim(), pw = $('up').value; if (!n || !pw) throw new Error('Type the new username and your password.');
+      await push(false); const r = await api('POST', '/api/account/username', { user: n, pass: pw }); acct.user = r.user; if (r.updated) acct.stamp = r.updated; saveAcct(); $('ap-n').textContent = r.user; $('un').value = ''; $('up').value = ''; return 'Done! You are now ' + r.user + '.';
+    });
+    wire('w', async () => {
+      const c = $('wc').value, n = $('wn').value, r2 = $('wr').value; if (!c || !n) throw new Error('Type your current password and a new one.');
+      if (n !== r2) throw new Error('The two new passwords are not the same.'); if (n.length < 4) throw new Error('New password must be at least 4 characters.');
+      await api('POST', '/api/account/password', { pass: c, npass: n }); $('wc').value = ''; $('wn').value = ''; $('wr').value = ''; return 'Password changed. Other devices will need to log in again.';
+    });
+  }
   async function boot() {
     if (!acct || !acct.token) { whenBody(() => gate()); return; }
     whenBody(() => mini('loading your account...'));
@@ -327,7 +354,7 @@ const QS = ['What was your first pet\'s name?', 'What is your favourite food?', 
     try { ls.clear(); sessionStorage.clear(); } catch (e) {} location.reload();
   }
   boot();
-  return { user: () => (acct ? acct.user : null), isAdmin: () => isAdmin, players: playersPanel, logout, push, isOffline: () => offline };
+  return { user: () => (acct ? acct.user : null), isAdmin: () => isAdmin, players: playersPanel, panel: accountPanel, logout, push, isOffline: () => offline };
 })();
 
 </script>
@@ -12584,7 +12611,7 @@ const Hub = (() => {
     txt('ROOM CHAT', 140, 268, 15, '#fff', 'left', true); txt('show chat from other players', 140, 284, 10, 'rgba(255,255,255,0.45)'); button(450, 248, 110, 32, SET.chat ? 'ON' : 'OFF', SET.chat ? '#66ff99' : '#ff6677', () => { SET.chat = !SET.chat; saveSettings(); });
     txt('PHONE CONTROLS', 140, 318, 15, '#fff', 'left', true); txt('on-screen buttons (auto = phones only)', 140, 334, 10, 'rgba(255,255,255,0.45)'); button(450, 298, 110, 32, SET.touch.toUpperCase(), '#ffd24a', () => { SET.touch = SET.touch === 'auto' ? 'on' : SET.touch === 'on' ? 'off' : 'auto'; saveSettings(); });
     button(600, 98, 110, 32, 'MUSIC ♪', '#ff66cc', () => open('music')); button(600, 148, 110, 32, 'COLOUR', SET.col >= 0 ? PAL[SET.col] : '#7ad8ff', () => open('colour'));
-    if (typeof Account !== 'undefined' && Account.user()) { button(600, 198, 110, 32, 'LOG OUT', '#ff6677', () => Account.logout()); txt('signed in as', 655, 246, 9, 'rgba(255,255,255,0.45)', 'center'); txt(Account.user(), 655, 260, 11, '#7ad8ff', 'center', true); if (Account.isAdmin && Account.isAdmin()) button(600, 290, 110, 32, 'PLAYERS', '#66ff99', () => Account.players()); }
+    if (typeof Account !== 'undefined' && Account.user()) { button(600, 198, 110, 32, 'ACCOUNT', '#ffd24a', () => Account.panel()); button(600, 248, 110, 32, 'LOG OUT', '#ff6677', () => Account.logout()); txt('signed in as', 655, 296, 9, 'rgba(255,255,255,0.45)', 'center'); txt(Account.user(), 655, 310, 11, '#7ad8ff', 'center', true); if (Account.isAdmin && Account.isAdmin()) button(600, 328, 110, 32, 'PLAYERS', '#66ff99', () => Account.players()); }
     button(30, 354, 110, 32, 'BACK', '#aaaaaa', close);
   }
   function drawStats() {

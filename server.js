@@ -55,6 +55,10 @@ const store = (() => {
       if (users) return await users.aggregate([{ $project: { name: 1, created: 1, updated: 1, saved: { $size: { $objectToArray: { $ifNull: ['$data', {}] } } } } }]).toArray();
       return [...mem.users.values()].map(u => ({ _id: u._id, name: u.name, created: u.created, updated: u.updated, saved: Object.keys(u.data || {}).length }));
     },
+    async renameUser(oldId, doc) {
+      if (users) { try { await users.insertOne(doc); } catch (e) { if (e && e.code === 11000) return false; throw e; } await users.deleteOne({ _id: oldId }); await sessions.updateMany({ user: oldId }, { $set: { user: doc._id } }); return true; }
+      if (mem.users.has(doc._id)) return false; mem.users.set(doc._id, doc); mem.users.delete(oldId); for (const v of mem.sessions.values()) if (v.user === oldId) v.user = doc._id; return true;
+    },
     async getUser(id) { return users ? await users.findOne({ _id: id }) : memUser(id); },
     async createUser(doc) { if (users) { try { await users.insertOne(doc); return true; } catch (e) { if (e && e.code === 11000) return false; throw e; } } if (mem.users.has(doc._id)) return false; mem.users.set(doc._id, doc); return true; },
     async patchUser(id, set, unset) {
@@ -138,6 +142,26 @@ async function api(req, res, url) {
       if (!ADMINS.includes(a.u._id)) return jsend(res, 403, { error: 'Not allowed.' });
       const all = (await store.allUsers()).map(u => ({ name: u.name, created: u.created || 0, last: u.updated || 0, saved: u.saved || 0 })).sort((x, y) => y.last - x.last);
       return jsend(res, 200, { now: Date.now(), players: all });
+    }
+    if (req.method === 'POST' && (url === '/api/account/password' || url === '/api/account/username')) {
+      if (limited(ip)) return jsend(res, 429, { error: 'Too many tries. Wait a minute and try again.' });
+      let b; try { b = JSON.parse(await readBody(req, 4096)); } catch (e) { return jsend(res, 400, { error: 'Bad request.' }); }
+      const cur = String(b.pass || ''); const h0 = await scrypt(cur, Buffer.from(a.u.salt, 'hex'));
+      if (!crypto.timingSafeEqual(h0, Buffer.from(a.u.hash, 'hex'))) return jsend(res, 401, { error: 'Your current password is not right.' });
+      if (url === '/api/account/password') {
+        const np = String(b.npass || ''); if (np.length < 4 || np.length > 64) return jsend(res, 400, { error: 'New password must be 4 to 64 characters.' });
+        const salt = crypto.randomBytes(16), hash = await scrypt(np, salt);
+        await store.patchUser(a.u._id, { salt: salt.toString('hex'), hash: hash.toString('hex') }, []);
+        await store.delSessionsFor(a.u._id); await store.putSession(a.th, a.u._id);
+        return jsend(res, 200, { ok: true });
+      }
+      const name = String(b.user || '').trim(), id = name.toLowerCase();
+      if (!USER_RE.test(name)) return jsend(res, 400, { error: 'Username must be 3 to 16 letters, numbers or _ .' });
+      const low = id.replace(/[^a-z]/g, ''); if (NAME_BAD.some(w => low.includes(w))) return jsend(res, 400, { error: 'That username is not allowed. Try another one.' });
+      if (id === a.u._id) { await store.patchUser(a.u._id, { name }, []); return jsend(res, 200, { user: name }); }
+      const doc = Object.assign({}, a.u, { _id: id, name, updated: Date.now() });
+      if (!(await store.renameUser(a.u._id, doc))) return jsend(res, 409, { error: 'That username is taken. Try another one.' });
+      return jsend(res, 200, { user: name, updated: doc.updated });
     }
     if (req.method === 'POST' && url === '/api/question') {
       let b; try { b = JSON.parse(await readBody(req, 4096)); } catch (e) { return jsend(res, 400, { error: 'Bad request.' }); }
