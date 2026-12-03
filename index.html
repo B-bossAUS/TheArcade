@@ -7957,15 +7957,23 @@ const NeonCookie = (() => {
     return (n / Math.pow(1000, e)).toFixed(n / Math.pow(1000, e) < 10 ? 2 : 1) + s[e];
   }
 
+  let lastStr = null;   // what this game last read or wrote, so a newer save from another device is never overwritten
   function load() {
     owned = UPS.map(() => 0); cookies = 0; total = 0; clicks = 0; clickLvl = 0;
     try {
-      const d = JSON.parse(localStorage.getItem(KEY) || 'null');
+      lastStr = localStorage.getItem(KEY);
+      const d = JSON.parse(lastStr || 'null');
       if (d) { cookies = d.cookies || 0; total = d.total || 0; clicks = d.clicks || 0; clickLvl = d.clickLvl || 0; (d.owned || []).forEach((v, i) => { if (i < owned.length) owned[i] = v; }); }
     } catch (e) {}
     clickPow = 1 + clickLvl;
   }
-  function save() { try { localStorage.setItem(KEY, JSON.stringify({ cookies, total, clicks, clickLvl, owned })); } catch (e) {} }
+  function save(force) {
+    try {
+      if (!force && localStorage.getItem(KEY) !== lastStr) { load(); return; }   // changed from outside (another device): take it, do not overwrite it
+      const str = JSON.stringify({ cookies, total, clicks, clickLvl, owned });
+      if (str !== lastStr) localStorage.setItem(KEY, str); lastStr = str;
+    } catch (e) {}
+  }
 
   let actx = null;
   function tone(f, d, type = 'sine', v = 0.03, e = null) {
@@ -8086,7 +8094,7 @@ const NeonCookie = (() => {
     const i = rowAt(p);
     if (i === 0) buyClick(); else if (i > 0) buyUp(i - 1);
     else if (Math.hypot(p.x - CX, p.y - CY) < CR) clickCookie(p.x, p.y);
-    else if (p.x > CX - 90 && p.x < CX + 90 && p.y > 372) { if (resetArm) { cookies = 0; total = 0; clicks = 0; clickLvl = 0; clickPow = 1; owned = UPS.map(() => 0); resetArm = 0; save(); } else resetArm = 180; }
+    else if (p.x > CX - 90 && p.x < CX + 90 && p.y > 372) { if (resetArm) { cookies = 0; total = 0; clicks = 0; clickLvl = 0; clickPow = 1; owned = UPS.map(() => 0); resetArm = 0; save(true); } else resetArm = 180; }
   }
   function onKey(e) {
     if (e.code === 'Escape') { stop(); showMenu(); return; }
