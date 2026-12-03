@@ -341,6 +341,53 @@ const QS = ['What was your first pet\'s name?', 'What is your favourite food?', 
       await api('POST', '/api/account/password', { pass: c, npass: n }); $('wc').value = ''; $('wn').value = ''; $('wr').value = ''; return 'Password changed. Other devices will need to log in again.';
     });
   }
+
+  // ── world leaderboards + player profiles (HTML pages on top of the game) ──
+  const esc = t => String(t).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const fmtDate = t => t ? new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }) : '-';
+  function shell(id, title, colour) {
+    const old = document.getElementById(id); if (old) old.remove();
+    const o = document.createElement('div'); o.id = id; o.style.cssText = 'position:fixed;inset:0;z-index:99998;background:rgba(2,1,10,.97);color:#fff;font-family:monospace;overflow:auto;padding:16px;box-sizing:border-box';
+    o.innerHTML = '<div style="max-width:640px;margin:0 auto"><div style="display:flex;justify-content:space-between;align-items:center"><div style="font-size:22px;color:' + colour + ';letter-spacing:3px;text-shadow:0 0 12px ' + colour + '" id="sh-t"></div><button id="sh-x" style="padding:8px 16px;border:2px solid #aaa;border-radius:10px;background:none;color:#ccc;font:bold 13px monospace;cursor:pointer">CLOSE</button></div><div id="sh-b" style="margin-top:14px;color:#9ab">loading...</div></div>';
+    document.body.appendChild(o); ['keydown', 'keyup', 'keypress'].forEach(t => o.addEventListener(t, e => e.stopPropagation()));
+    o.querySelector('#sh-t').textContent = title; o.querySelector('#sh-x').onclick = () => o.remove(); return o;
+  }
+  const INP = 'padding:10px;border-radius:9px;border:2px solid #445;background:#0d0a25;color:#fff;font:15px monospace;outline:none;box-sizing:border-box';
+  async function boardPanel(game) {
+    const o = shell('acct-bd', 'WORLD LEADERBOARDS', '#66ff99'), body = o.querySelector('#sh-b');
+    try { await push(false); } catch (e) {}
+    let data; try { data = (await api('GET', '/api/leaderboard')).games; } catch (e) { body.textContent = e.status ? e.message : 'Cannot reach the server.'; return; }
+    const H = typeof Hub !== 'undefined' ? Hub : null, titles = (H ? H.SCORE_TITLES : Object.keys(data)).slice(), me = acct ? acct.user.toLowerCase() : '';
+    const fmtV = (g, v) => H ? H.fmtS(g, v) : String(v);
+    let cur = game && titles.includes(game) ? game : titles.find(t => data[t] && data[t].length) || titles[0];
+    function render() {
+      const L = data[cur] || [];
+      body.innerHTML = '<select id="bd-g" style="width:100%;' + INP + '">' + titles.map(t => '<option' + (t === cur ? ' selected' : '') + '>' + esc(t) + '</option>').join('') + '</select><div style="font-size:11px;color:#9ab;margin:10px 0 6px">Everyone\'s best. Tap a name to see their profile.</div>' +
+        (L.length ? '<table style="width:100%;border-collapse:collapse;font-size:14px">' + L.map((e, i) => '<tr style="' + (e.name.toLowerCase() === me ? 'background:rgba(102,255,153,.12);' : '') + '"><td style="padding:7px 8px;width:36px;color:' + (i === 0 ? '#ffd24a' : '#9ab') + '">' + (i + 1) + '.</td><td style="padding:7px 8px"><a data-u="' + esc(e.name) + '" style="color:#7ad8ff;cursor:pointer;text-decoration:underline">' + esc(e.name) + '</a></td><td style="padding:7px 8px;text-align:right;color:' + (i === 0 ? '#ffd24a' : '#fff') + '">' + esc(fmtV(cur, e.v)) + '</td><td style="padding:7px 8px;text-align:right;font-size:11px;color:#789">' + esc(e.d.slice(5)) + '</td></tr>').join('') + '</table>' : '<div style="padding:20px;text-align:center;color:#789">Nobody has a score here yet. Be the first!</div>');
+      body.querySelector('#bd-g').onchange = ev => { cur = ev.target.value; render(); };
+      body.querySelectorAll('a[data-u]').forEach(a => { a.onclick = () => profilePanel(a.getAttribute('data-u')); });
+    }
+    render();
+  }
+  async function profilePanel(name) {
+    const mine = acct ? acct.user : '', o = shell('acct-pf', name && name.toLowerCase() === mine.toLowerCase() ? 'MY PROFILE' : 'PLAYER PROFILE', '#ffd24a'), body = o.querySelector('#sh-b');
+    function frame(inner) {
+      body.innerHTML = '<div style="display:flex;gap:8px;margin-bottom:14px"><input id="pf-q" placeholder="find a player by username" maxlength="16" autocapitalize="none" spellcheck="false" style="flex:1;' + INP + '"><button id="pf-go" style="padding:0 16px;border:2px solid #66ff99;border-radius:10px;background:rgba(102,255,153,.08);color:#66ff99;font:bold 13px monospace;cursor:pointer">GO</button><button id="pf-me" style="padding:0 12px;border:2px solid #ffd24a;border-radius:10px;background:none;color:#ffd24a;font:bold 12px monospace;cursor:pointer">ME</button></div><div id="pf-c">' + inner + '</div>';
+      const q = body.querySelector('#pf-q'), go = () => { const v = q.value.trim(); if (v) profilePanel(v); };
+      body.querySelector('#pf-go').onclick = go; q.addEventListener('keydown', e => { if (e.key === 'Enter') go(); }); body.querySelector('#pf-me').onclick = () => profilePanel(mine); if (!name) setTimeout(() => q.focus(), 50);
+    }
+    if (!name) { frame('<div style="padding:20px;text-align:center;color:#789">Type a username to look someone up.</div>'); return; }
+    if (name.toLowerCase() === mine.toLowerCase()) { try { await push(false); } catch (e) {} }
+    let r; try { r = await api('POST', '/api/profile', { user: name }); } catch (e) { frame('<div style="padding:20px;text-align:center;color:#ff6677">' + esc(e.status ? e.message : 'Cannot reach the server.') + '</div>'); return; }
+    const H = typeof Hub !== 'undefined' ? Hub : null, fmtT = s => H ? H.fmtT(s) : s + 's', ach = H ? H.ACH : [], mx = r.secs.length ? r.secs[0][1] : 1;
+    const tile = (n, l, c) => '<div style="flex:1;min-width:120px;padding:10px;border:2px solid ' + c + ';border-radius:12px;text-align:center"><div style="font-size:20px;color:' + c + '">' + esc(n) + '</div><div style="font-size:10px;color:#9ab;margin-top:2px">' + l + '</div></div>';
+    const got = ach.filter(a => r.ach.includes(a.id)), scoreRows = Object.keys(r.scores).map(g => '<tr><td style="padding:4px 8px;color:#9ab">' + esc(g) + '</td><td style="padding:4px 8px;text-align:right">' + esc(H ? H.fmtS(g, r.scores[g]) : r.scores[g]) + '</td></tr>').join('');
+    frame('<div style="font-size:26px;color:#7ad8ff;text-shadow:0 0 10px #7ad8ff">' + esc(r.name) + (r.me ? ' <span style="font-size:12px;color:#ffd24a">(you)</span>' : '') + '</div><div style="font-size:11px;color:#9ab;margin:4px 0 14px">joined ' + fmtDate(r.joined) + ' &nbsp;|&nbsp; last played ' + fmtDate(r.last) + '</div>' +
+      '<div style="display:flex;gap:8px;flex-wrap:wrap">' + tile(fmtT(r.total), 'TIME PLAYED', '#7ad8ff') + tile(r.games + ' / 24', 'GAMES TRIED', '#66ff99') + tile(r.online, 'ONLINE MATCHES', '#ff66cc') + tile(r.streak.best, 'BEST STREAK (days)', '#ffd24a') + '</div>' +
+      (r.secs.length ? '<div style="margin:16px 0 6px;color:#ffd24a;font-size:13px">FAVOURITE: ' + esc(r.secs[0][0]) + '</div>' + r.secs.slice(0, 5).map(e => '<div style="display:flex;align-items:center;gap:8px;margin:4px 0;font-size:11px"><div style="width:150px">' + esc(e[0]) + '</div><div style="flex:1;height:8px;background:#1a1a3a;border-radius:4px"><div style="width:' + Math.max(3, Math.round(e[1] / mx * 100)) + '%;height:8px;border-radius:4px;background:#7ad8ff"></div></div><div style="width:60px;text-align:right;color:#9ab">' + fmtT(e[1]) + '</div></div>').join('') : '') +
+      '<div style="margin:16px 0 6px;color:#ffd24a;font-size:13px">TROPHIES ' + got.length + ' / ' + (ach.length || '?') + '</div><div style="display:flex;flex-wrap:wrap;gap:6px">' + (got.length ? got.map(a => '<span title="' + esc(a.d) + '" style="padding:4px 8px;border:1px solid #ffd24a;border-radius:8px;font-size:10px;color:#ffd24a">&#9733; ' + esc(a.n) + '</span>').join('') : '<span style="color:#789;font-size:12px">none yet</span>') + '</div>' +
+      (scoreRows ? '<div style="margin:16px 0 6px;color:#ffd24a;font-size:13px">BEST SCORES</div><table style="width:100%;border-collapse:collapse;font-size:12px">' + scoreRows + '</table>' : ''));
+  }
   async function boot() {
     if (!acct || !acct.token) { whenBody(() => gate()); return; }
     whenBody(() => mini('loading your account...'));
@@ -354,7 +401,7 @@ const QS = ['What was your first pet\'s name?', 'What is your favourite food?', 
     try { ls.clear(); sessionStorage.clear(); } catch (e) {} location.reload();
   }
   boot();
-  return { user: () => (acct ? acct.user : null), isAdmin: () => isAdmin, players: playersPanel, panel: accountPanel, logout, push, isOffline: () => offline };
+  return { user: () => (acct ? acct.user : null), isAdmin: () => isAdmin, players: playersPanel, panel: accountPanel, board: boardPanel, profile: profilePanel, logout, push, isOffline: () => offline };
 })();
 
 </script>
@@ -941,6 +988,34 @@ const GAMES = [
       ctx.restore();
     },
     game: () => Tutorial.wrap('OBSTACLE RACE', '#ffaa33', () => OnlineChoice.make('race', () => RaceOffline, 'OBSTACLE RACE', '#ffaa33')),
+  },
+  {
+    title: 'NEON CONNECT 4',
+    subtitle: 'vs bot • online too',
+    color: '#33aaff',
+    drawIcon(cx, cy) {
+      const t = menuFrame * 0.04; ctx.save(); ctx.translate(cx, cy);
+      ctx.strokeStyle = '#33aaff'; ctx.lineWidth = 2; ctx.strokeRect(-26, -20, 52, 40);
+      const pat = [[0, 0, 1], [0, 1, 0], [1, 2, 1], [0, 1, 0]];
+      for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) { const x = -19.5 + c * 13, y = -12 + r * 12; ctx.beginPath(); ctx.arc(x, y, 4.5, 0, Math.PI * 2); const v = (r * 4 + c) % 5; ctx.fillStyle = v === 1 ? '#ff4488' : v === 3 ? '#33aaff' : 'rgba(255,255,255,0.12)'; ctx.fill(); }
+      const dy = ((t * 18) % 30) - 30; ctx.fillStyle = '#ff4488'; ctx.shadowColor = '#ff4488'; ctx.shadowBlur = 8; ctx.beginPath(); ctx.arc(6.5, Math.min(-12, -30 - dy * 0 + (dy + 18)), 4.5, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
+      ctx.restore();
+    },
+    game: () => Tutorial.wrap('NEON CONNECT 4', '#33aaff', () => OnlineChoice.make('c4', () => C4Offline, 'NEON CONNECT 4', '#33aaff')),
+  },
+  {
+    title: 'MINESWEEPER',
+    subtitle: 'Dig safe • 3 sizes',
+    color: '#33e0d0',
+    drawIcon(cx, cy) {
+      const t = menuFrame * 0.05; ctx.save(); ctx.translate(cx, cy);
+      for (let r = 0; r < 3; r++) for (let c = 0; c < 4; c++) { ctx.fillStyle = 'rgba(51,224,208,0.18)'; ctx.fillRect(-26 + c * 13.5, -19 + r * 13.5, 12, 12); }
+      ctx.font = 'bold 11px monospace'; ctx.textAlign = 'center'; ctx.fillStyle = '#4da6ff'; ctx.fillText('1', -20, -8); ctx.fillStyle = '#66ff99'; ctx.fillText('2', 7, 6);
+      ctx.fillStyle = '#ff4466'; ctx.shadowColor = '#ff4466'; ctx.shadowBlur = 6 + 4 * Math.sin(t * 2); ctx.beginPath(); ctx.arc(20.5, -13, 4.5, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
+      ctx.fillStyle = '#ffd24a'; ctx.beginPath(); ctx.moveTo(-18, 14); ctx.lineTo(-8, 18); ctx.lineTo(-18, 22); ctx.closePath(); ctx.fill();
+      ctx.restore();
+    },
+    game: () => Tutorial.wrap('MINESWEEPER', '#33e0d0', () => MineGame),
   },
 ];
 
@@ -8991,6 +9066,7 @@ const Online = (() => {
     if (gid === 'soccer') return (s.size || 1) + 'v' + (s.size || 1) + ' · ' + (s.time || 120) + 's';
     if (gid === 'paint') return (s.time || 60) + ' seconds';
     if (gid === 'race') return 'first across the line';
+    if (gid === 'c4') return '2 players · first to connect 4';
     if (gid === 'ctf') return (s.size || 1) + 'v' + (s.size || 1) + ' · first to ' + (s.caps || 3);
     if (gid === 'zombie') return ['EASY', 'NORMAL', 'HARD'][s.diff == null ? 1 : s.diff] + ' · co-op';
     if (gid === 'lights') return (s.rounds || 3) + ' rounds · ' + (s.time || 60) + 's';
@@ -9054,7 +9130,7 @@ const Online = (() => {
     if (--listT < 0) { listT = 120; tx({ t: 'list', game: gameId }); }
   }
   function joinCode() { if (codeInput.length === 4) tx({ t: 'join', code: codeInput }); }
-  function defaultSettings(g) { return { tank: { size: 1, rounds: 5, map: 4 }, boost: { size: 1, goals: 5, mins: 2 }, racer: { track: 0, laps: 3 }, gravity: { mode: 'versus' }, snake: { speed: 2, walls: 'solid' }, defense: { diff: 1 }, brawler: { mode: 'duel' }, party: { list: ['react', 'mash', 'dodge', 'snake'] }, ctf: { size: 1, caps: 3 }, soccer: { size: 1, time: 120 }, paint: { time: 60 }, race: {}, zombie: { diff: 1 }, lights: { rounds: 3, time: 60 } }[g]; }
+  function defaultSettings(g) { return { tank: { size: 1, rounds: 5, map: 4 }, boost: { size: 1, goals: 5, mins: 2 }, racer: { track: 0, laps: 3 }, gravity: { mode: 'versus' }, snake: { speed: 2, walls: 'solid' }, defense: { diff: 1 }, brawler: { mode: 'duel' }, party: { list: ['react', 'mash', 'dodge', 'snake'] }, ctf: { size: 1, caps: 3 }, soccer: { size: 1, time: 120 }, paint: { time: 60 }, race: {}, c4: {}, zombie: { diff: 1 }, lights: { rounds: 3, time: 60 } }[g]; }
 
   const SETTINGS = {
     tank: [{ key: 'size', label: 'TEAM SIZE', opts: [[1, '1v1'], [2, '2v2'], [3, '3v3']] }, { key: 'rounds', label: 'FIRST TO', opts: [[3, '3 rounds'], [5, '5 rounds'], [7, '7 rounds']] }, { key: 'map', label: 'MAP', opts: [[4, 'Mixed'], [0, 'Random maze'], [1, 'Open arena'], [2, 'Crossroads'], [3, 'Fortress']] }],
@@ -9067,6 +9143,7 @@ const Online = (() => {
     soccer: [{ key: 'size', label: 'TEAM SIZE', opts: [[1, '1v1'], [2, '2v2'], [3, '3v3']] }, { key: 'time', label: 'MATCH TIME', opts: [[90, '90 seconds'], [120, '2 minutes'], [180, '3 minutes']] }],
     paint: [{ key: 'time', label: 'TIME', opts: [[45, '45 seconds'], [60, '60 seconds'], [90, '90 seconds']] }],
     race: [],
+    c4: [],
     zombie: [{ key: 'diff', label: 'DIFFICULTY', opts: [[0, 'Easy'], [1, 'Normal'], [2, 'Hard']] }],
     lights: [{ key: 'rounds', label: 'ROUNDS', opts: [[3, '3 rounds'], [5, '5 rounds'], [8, '8 rounds']] }, { key: 'time', label: 'SEEK TIME', opts: [[45, '45 seconds'], [60, '60 seconds'], [90, '90 seconds']] }],
     defense: [{ key: 'diff', label: 'DIFFICULTY', opts: [[0, 'Easy (30 lives)'], [1, 'Normal (20 lives)'], [2, 'Hard (12 lives)']] }],
@@ -9145,6 +9222,7 @@ const Online = (() => {
     else if (room.game === 'brawler') wrapText(room.settings.mode === 'tourney' ? 'Knockout tournament for 3-8 players! Everyone fights one best-of-3 match at a time while the others watch. Win your matches to become the CHAMPION. Pick a fighter, then A/D move, W jump, F punch, G heavy, S block.' : 'Duel! Pick a fighter (BLAZE, TITAN, NINJA, MAGE), then best of 3 rounds. A/D move, W jump, F punch, G heavy, S block (guard breaks!).', 30, 288, 740, 12, 'rgba(255,255,255,0.6)');
     else if (room.game === 'soccer') wrapText('Football in the dark! Run into the ball to push it, SPACE to kick. Score in the other team\'s goal. Most goals when time runs out wins, a tie goes to sudden death!', 30, 288, 740, 12, 'rgba(255,255,255,0.6)');
     else if (room.game === 'paint') wrapText('Paint the floor in your colour! You can paint over other people\'s paint. SPACE = SPLAT, a big paint burst with a short cooldown. Most floor painted when time runs out wins!', 30, 288, 740, 12, 'rgba(255,255,255,0.6)');
+    else if (room.game === 'c4') wrapText('Take turns dropping discs. First to line up 4 in a row (across, up or diagonal) wins! A / D or arrows to aim, SPACE or ENTER to drop, or click a column.', 30, 288, 740, 12, 'rgba(255,255,255,0.6)');
     else if (room.game === 'race') wrapText('Everyone runs their own lane at the same time! Hold D to run, SPACE to jump (red blocks, saws, gaps), hold S to duck under purple bars. Crash and you get knocked back. First across the line wins!', 30, 288, 740, 12, 'rgba(255,255,255,0.6)');
     else if (room.game === 'ctf') wrapText('Steal the enemy flag and run it back to your base! WASD move, SPACE dash. You can only tag enemies on YOUR side (they get stunned and drop the flag). You can only score when your own flag is home. First team to the capture limit wins!', 30, 288, 740, 12, 'rgba(255,255,255,0.6)');
     else if (room.game === 'zombie') wrapText('Co-op! Your gun fires by itself at the nearest zombie. WASD to move, SPACE to dash. After every wave you each pick an upgrade. Survive as many waves as you can, there is a boss every 5 waves!', 30, 288, 740, 12, 'rgba(255,255,255,0.6)');
@@ -9338,10 +9416,10 @@ const OnlineUtil = {
   teamCol: ['#33aaff', '#ff8a1f'],
   // a different colour for every player in free-for-all games
   pcol: ['#33aaff', '#ff8a1f', '#ff44cc', '#78d94c', '#ffd24a', '#b266ff'],
-  PAL: ['#33aaff', '#ff4488', '#78d94c', '#ffd24a', '#b266ff', '#ff8833', '#22ddb8', '#ff4455'],
-  PALN: ['BLUE', 'PINK', 'GREEN', 'YELLOW', 'PURPLE', 'ORANGE', 'TEAL', 'RED'],
+  PAL: ['#33aaff', '#ff4488', '#78d94c', '#ffd24a', '#b266ff', '#ff8833', '#22ddb8', '#ff4455', '#c6ff00', '#aef0ff', '#ffb300'],
+  PALN: ['BLUE', 'PINK', 'GREEN', 'YELLOW', 'PURPLE', 'ORANGE', 'TEAL', 'RED', 'LIME', 'ICE', 'GOLD'],
   // everyone keeps the colour they picked in Settings; if two players picked the same one, the later player gets a free colour
-  cols(players) { const out = {}, used = new Set(); players.forEach(p => { const w = p.col; if (Number.isInteger(w) && w >= 0 && w < 8 && !used.has(w)) { out[p.id] = w; used.add(w); } }); players.forEach(p => { if (out[p.id] === undefined) { for (let k = 0; k < 8; k++) if (!used.has(k)) { out[p.id] = k; used.add(k); break; } } }); const m = {}; for (const id in out) m[id] = OnlineUtil.PAL[out[id]]; return m; },
+  cols(players) { const out = {}, used = new Set(); players.forEach(p => { const w = p.col; if (Number.isInteger(w) && w >= 0 && w < 11 && !used.has(w)) { out[p.id] = w; used.add(w); } }); players.forEach(p => { if (out[p.id] === undefined) { for (let k = 0; k < 8; k++) if (!used.has(k)) { out[p.id] = k; used.add(k); break; } } }); const m = {}; for (const id in out) m[id] = OnlineUtil.PAL[out[id]]; return m; },
   colName(hex) { const i = OnlineUtil.PAL.indexOf(hex); return i >= 0 ? OnlineUtil.PALN[i] : ''; },
   makeTone() {
     let a = null;
@@ -11409,6 +11487,270 @@ const RaceEntry = { start() { Online.start('race', () => showMenu()); }, stop() 
 
 </script>
   <script>
+// ===== connect4-online.js =====
+// NEON CONNECT 4 (2 players, online or offline vs a bot): take turns dropping discs into a 7x6 grid. First to line up 4 wins.
+// A/D or arrows move the arrow, SPACE / ENTER / S / DOWN drops. You can also move the mouse over a column and click.
+OnlineGames.c4 = (() => {
+  const W = 800, H = 400, COLS = 7, ROWS = 6, CS = 52, BX = 218, BY = 62, TAU = Math.PI * 2;
+  const tone = OnlineUtil.makeTone();
+  const ease = t => t * t;
+
+  function lineAt(B, r, c, who) {
+    for (const [dr, dc] of [[0, 1], [1, 0], [1, 1], [1, -1]]) {
+      const cells = [[r, c]];
+      for (const s of [1, -1]) { let rr = r + dr * s, cc = c + dc * s; while (rr >= 0 && rr < ROWS && cc >= 0 && cc < COLS && B[rr * COLS + cc] === who) { cells.push([rr, cc]); rr += dr * s; cc += dc * s; } }
+      if (cells.length >= 4) return cells;
+    }
+    return null;
+  }
+
+  function create(env) {
+    const host = env.host, keys = env.keys, players = env.players.slice(0, 2), CM = OnlineUtil.cols(players);
+    const idxOf = {}; players.forEach((p, i) => { idxOf[p.id] = i; });
+    const S = { ph: 'play', turn: 0, win: -1, n: 0, B: new Array(COLS * ROWS).fill(-1), line: [], sel: [3, 3], last: -1 };
+    const lastDrop = {}; let sel = 3, dropSeq = 0, anim = null, frame = 0, seenN = 0, repd = 0, mx = -1, fx = [], overT = 0;
+
+    function drop(pi, c) {
+      if (S.ph !== 'play' || pi !== S.turn || !(c >= 0 && c < COLS)) return;
+      let r = ROWS - 1; while (r >= 0 && S.B[r * COLS + c] !== -1) r--;
+      if (r < 0) return;
+      S.B[r * COLS + c] = pi; S.n++; S.last = r * COLS + c;
+      const ln = lineAt(S.B, r, c, pi);
+      if (ln) { S.ph = 'over'; S.win = pi; S.line = ln.map(x => x[0] * COLS + x[1]); env.emit({ k: 'end' }); }
+      else if (S.n >= COLS * ROWS) { S.ph = 'over'; S.win = 2; env.emit({ k: 'end' }); }
+      else S.turn = 1 - pi;
+    }
+
+    function colAt(x) { const c = Math.floor((x - BX) / CS); return c >= 0 && c < COLS ? c : -1; }
+    function mpos(e) { const r = canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) * (canvas.width / r.width), y: (e.clientY - r.top) * (canvas.height / r.height) }; }
+    const onMove = e => { const p = mpos(e), c = colAt(p.x); if (c >= 0 && p.y > BY - 40 && p.y < BY + ROWS * CS) sel = c; };
+    const onClick = e => { const p = mpos(e), c = colAt(p.x); if (c >= 0 && p.y > BY - 40 && p.y < BY + ROWS * CS) { sel = c; dropSeq++; } };
+    const onKey = e => {
+      if (env.spectator || e.ctrlKey || e.metaKey || e.altKey) return; const t = e.target; if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA')) return;
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') sel = Math.max(0, sel - 1);
+      else if (e.code === 'ArrowRight' || e.code === 'KeyD') sel = Math.min(COLS - 1, sel + 1);
+      else if ((e.code === 'Space' || e.code === 'Enter' || e.code === 'KeyS' || e.code === 'ArrowDown') && !e.repeat) dropSeq++;
+    };
+    document.addEventListener('keydown', onKey);
+    if (canvas && canvas.addEventListener) { canvas.addEventListener('mousemove', onMove); canvas.addEventListener('click', onClick); }
+
+    function glow(t, x, y, s, col, al, bl) { ctx.textAlign = al; ctx.font = `bold ${s}px monospace`; ctx.fillStyle = col; ctx.shadowColor = col; ctx.shadowBlur = bl || 0; ctx.fillText(t, x, y); ctx.shadowBlur = 0; }
+    function disc(x, y, r, col, a) { ctx.globalAlpha = a == null ? 1 : a; ctx.fillStyle = col; ctx.shadowColor = col; ctx.shadowBlur = 14; ctx.beginPath(); ctx.arc(x, y, r, 0, TAU); ctx.fill(); ctx.shadowBlur = 0; ctx.fillStyle = 'rgba(255,255,255,0.28)'; ctx.beginPath(); ctx.arc(x - r * 0.3, y - r * 0.3, r * 0.4, 0, TAU); ctx.fill(); ctx.globalAlpha = 1; }
+    const colOf = i => (players[i] && CM[players[i].id]) || (i ? '#ff4488' : '#33aaff');
+
+    function draw() {
+      ctx.fillStyle = '#080614'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#07041a'; ctx.fillRect(0, 0, W, 34); ctx.fillStyle = '#33aaff'; ctx.shadowColor = '#33aaff'; ctx.shadowBlur = 8; ctx.fillRect(0, 32, W, 2); ctx.shadowBlur = 0;
+      glow('NEON CONNECT 4', W / 2, 23, 16, '#7ad8ff', 'center', 8);
+      // player cards
+      [0, 1].forEach(i => {
+        const p = players[i], x = i ? 600 : 20, on = S.ph === 'play' && S.turn === i, col = colOf(i), me = p && p.id === env.me;
+        ctx.strokeStyle = col; ctx.globalAlpha = on ? 1 : 0.35; ctx.lineWidth = on ? 3 : 1.5; ctx.shadowColor = col; ctx.shadowBlur = on ? 14 : 0; ctx.strokeRect(x, 80, 180, 110); ctx.shadowBlur = 0; ctx.globalAlpha = 1;
+        disc(x + 90, 118, 20, col);
+        glow(((p ? p.name : '?') + '').slice(0, 14), x + 90, 160, 14, '#fff', 'center', 0);
+        glow(me ? 'YOU' : '', x + 90, 178, 10, '#ffd24a', 'center', 0);
+        if (on) glow(me ? 'YOUR TURN' : 'THINKING...', x + 90, 210, 12, col, 'center', 8);
+      });
+      // board
+      ctx.fillStyle = '#0d1250'; ctx.strokeStyle = '#4466ff'; ctx.lineWidth = 3; ctx.shadowColor = '#4466ff'; ctx.shadowBlur = 14;
+      ctx.beginPath(); ctx.roundRect ? ctx.roundRect(BX - 8, BY - 8, COLS * CS + 16, ROWS * CS + 16, 14) : ctx.rect(BX - 8, BY - 8, COLS * CS + 16, ROWS * CS + 16); ctx.fill(); ctx.stroke(); ctx.shadowBlur = 0;
+      for (let r = 0; r < ROWS; r++) for (let c = 0; c < COLS; c++) {
+        const x = BX + c * CS + CS / 2, y = BY + r * CS + CS / 2, v = S.B[r * COLS + c];
+        ctx.fillStyle = '#05061c'; ctx.beginPath(); ctx.arc(x, y, CS / 2 - 5, 0, TAU); ctx.fill();
+        if (v >= 0 && !(anim && anim.i === r * COLS + c && anim.t < 1)) disc(x, y, CS / 2 - 6, colOf(v));
+      }
+      if (anim && anim.t < 1) { const r = Math.floor(anim.i / COLS), c = anim.i % COLS, y1 = BY + r * CS + CS / 2, y0 = BY - 30; disc(BX + c * CS + CS / 2, y0 + (y1 - y0) * ease(anim.t), CS / 2 - 6, colOf(anim.who)); }
+      // winning line
+      if (S.ph === 'over' && S.line.length) { const p = 0.6 + 0.4 * Math.sin(frame * 0.2); S.line.forEach(i => { const x = BX + (i % COLS) * CS + CS / 2, y = BY + Math.floor(i / COLS) * CS + CS / 2; ctx.strokeStyle = '#fff'; ctx.globalAlpha = p; ctx.lineWidth = 4; ctx.shadowColor = '#fff'; ctx.shadowBlur = 16; ctx.beginPath(); ctx.arc(x, y, CS / 2 - 3, 0, TAU); ctx.stroke(); ctx.shadowBlur = 0; ctx.globalAlpha = 1; }); }
+      // selector arrows (yours bright, opponent's faint)
+      if (S.ph === 'play') {
+        [0, 1].forEach(i => {
+          const me = players[i] && players[i].id === env.me, c = me ? sel : S.sel[i];
+          if (!me && S.turn !== i) return; if (me && S.turn !== i) { ctx.globalAlpha = 0.25; }
+          const x = BX + c * CS + CS / 2, y = BY - 24 + Math.sin(frame * 0.15) * 3, col = colOf(i);
+          if (me || S.turn === i) { ctx.fillStyle = col; ctx.shadowColor = col; ctx.shadowBlur = 10; ctx.beginPath(); ctx.moveTo(x - 12, y - 8); ctx.lineTo(x + 12, y - 8); ctx.lineTo(x, y + 8); ctx.closePath(); ctx.fill(); ctx.shadowBlur = 0; }
+          ctx.globalAlpha = 1;
+        });
+      }
+      fx.forEach(p => { p.x += p.vx; p.y += p.vy; p.vy += 0.15; p.life--; ctx.globalAlpha = Math.max(0, p.life / 30); ctx.fillStyle = p.col; ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, TAU); ctx.fill(); }); fx = fx.filter(p => p.life > 0); ctx.globalAlpha = 1;
+      if (S.ph === 'play') { ctx.textAlign = 'center'; ctx.font = '9px monospace'; ctx.fillStyle = 'rgba(255,255,255,0.4)'; ctx.fillText('A / D or arrows to aim   SPACE / ENTER / S = drop   or click a column', W / 2, 392); }
+      if (S.ph === 'over') {
+        ctx.fillStyle = 'rgba(8,4,20,0.55)'; ctx.fillRect(0, 36, W, 24);
+        const w = S.win === 2 ? null : players[S.win];
+        glow(S.win === 2 ? "IT'S A DRAW!" : (w ? w.name.slice(0, 14) + ' WINS!' : 'GAME OVER'), W / 2, 54, 18, S.win === 2 ? '#fff' : colOf(S.win), 'center', 12);
+      }
+    }
+    return {
+      localInput() { return { c: sel, d: dropSeq }; },
+      onInput(pid, d) {
+        const i = idxOf[pid]; if (i === undefined || !d) return;
+        S.sel[i] = d.c | 0; const seq = d.d | 0;
+        if (seq > (lastDrop[pid] || 0)) { lastDrop[pid] = seq; drop(i, d.c | 0); }
+      },
+      update() {
+        frame++;
+        if (S.n !== seenN) {
+          if (S.n > seenN && S.last >= 0) { anim = { i: S.last, t: 0, who: S.B[S.last] }; tone(200 + (S.last % COLS) * 20, 0.12, 'sine', 0.06, 120); }
+          seenN = S.n;
+        }
+        if (anim && anim.t < 1) { anim.t += 1 / 22; if (anim.t >= 1) { const x = BX + (anim.i % COLS) * CS + CS / 2, y = BY + Math.floor(anim.i / COLS) * CS + CS / 2; for (let k = 0; k < 8; k++) fx.push({ x, y: y + 18, vx: (Math.random() - 0.5) * 3, vy: -Math.random() * 2, life: 24, col: colOf(anim.who) }); } }
+        if (S.ph === 'over' && !repd) {
+          repd = 1; const mi = idxOf[env.me];
+          if (mi !== undefined && S.win === mi) {
+            try { let wins = (parseInt(localStorage.getItem('arcade_c4wins'), 10) || 0) + 1; localStorage.setItem('arcade_c4wins', String(wins)); Hub.score('NEON CONNECT 4', wins); } catch (e) {}
+          }
+          if (S.line.length) { const base = colOf(S.win); S.line.forEach(i => { const x = BX + (i % COLS) * CS + CS / 2, y = BY + Math.floor(i / COLS) * CS + CS / 2; for (let k = 0; k < 10; k++) { const a = Math.random() * TAU, v = 1 + Math.random() * 3; fx.push({ x, y, vx: Math.cos(a) * v, vy: Math.sin(a) * v - 1, life: 34, col: base }); } }); tone(660, 0.5, 'triangle', 0.06, 1100); }
+        }
+      },
+      snapshot() { return { ph: S.ph, turn: S.turn, win: S.win, n: S.n, last: S.last, B: S.B.map(v => String.fromCharCode(50 + v)).join(''), line: S.line, sel: S.sel }; },
+      onState(d) { S.ph = d.ph; S.turn = d.turn; S.win = d.win; S.n = d.n; S.last = d.last; for (let i = 0; i < S.B.length; i++) S.B[i] = d.B.charCodeAt(i) - 50; S.line = d.line || []; S.sel = d.sel || [3, 3]; },
+      onEvent() {},
+      resync() {},
+      onPlayers(list) { if (host && S.ph === 'play' && list.length < 2) { const keep = players.findIndex(p => list.some(q => q.id === p.id)); if (keep >= 0) { S.ph = 'over'; S.win = keep; } } },
+      isOver() { return S.ph === 'over'; },
+      draw, destroy() { document.removeEventListener('keydown', onKey); if (canvas && canvas.removeEventListener) { canvas.removeEventListener('mousemove', onMove); canvas.removeEventListener('click', onClick); } },
+    };
+  }
+  return { id: 'c4', title: 'NEON CONNECT 4', color: '#33aaff', teams: false, create };
+})();
+const C4Entry = { start() { Online.start('c4', () => showMenu()); }, stop() { Online.stop(); } };
+
+</script>
+  <script>
+// ===== minesweeper.js =====
+// NEON MINESWEEPER: clear the board without touching a mine. Three sizes. Click = dig, right-click (or FLAG button / F) = flag.
+// Click a number that already has enough flags around it to dig all its other neighbours. MEDIUM times go on the leaderboard.
+const MineGame = (() => {
+  const W = 800, H = 400, TAU = Math.PI * 2, BEST_KEY = 'arcade_ms_best';
+  const LEVELS = [
+    { id: 'EASY', cols: 9, rows: 9, mines: 10, cs: 36, col: '#66ff99' },
+    { id: 'MEDIUM', cols: 16, rows: 16, mines: 40, cs: 22, col: '#ffd24a' },
+    { id: 'HARD', cols: 30, rows: 16, mines: 99, cs: 22, col: '#ff5577' },
+  ];
+  const NUMCOL = ['', '#4da6ff', '#66ff99', '#ff6677', '#b388ff', '#ffb347', '#33e0d0', '#ffffff', '#aaaaaa'];
+  let running = false, animId = null, st = 'menu', lv = LEVELS[1], G = null, cells = [], t0 = 0, tEnd = 0, flags = 0, flagMode = false, hover = -1, hoverB = -1, frame = 0, boom = null, best = {}, newBest = false, fx = [];
+  let ox = 0, oy = 44;
+
+  const loadBest = () => { try { best = JSON.parse(localStorage.getItem(BEST_KEY) || '{}') || {}; } catch (e) { best = {}; } };
+  const saveBest = () => { try { localStorage.setItem(BEST_KEY, JSON.stringify(best)); } catch (e) {} };
+  const secs = ms => (ms / 1000).toFixed(1) + 's';
+  let actx = null;
+  function tone(f, d, ty, v, f2) { try { if (!actx) actx = new (window.AudioContext || window.webkitAudioContext)(); const o = actx.createOscillator(), g = actx.createGain(); o.type = ty || 'sine'; o.frequency.setValueAtTime(f, actx.currentTime); if (f2) o.frequency.exponentialRampToValueAtTime(f2, actx.currentTime + d); g.gain.setValueAtTime(v || 0.05, actx.currentTime); g.gain.exponentialRampToValueAtTime(0.0001, actx.currentTime + d); o.connect(g); g.connect(actx.destination); o.start(); o.stop(actx.currentTime + d); } catch (e) {} }
+
+  function newGame(l) {
+    lv = l; G = { n: l.cols * l.rows, placed: false }; cells = []; for (let i = 0; i < G.n; i++) cells.push({ m: false, o: false, f: false, a: 0 });
+    flags = 0; t0 = 0; tEnd = 0; boom = null; newBest = false; fx = []; st = 'play'; flagMode = false;
+    ox = Math.floor((W - l.cols * l.cs) / 2); oy = l.cs === 36 ? 52 : 44;
+  }
+  const nb = i => { const l = lv, c = i % l.cols, r = Math.floor(i / l.cols), out = []; for (let dr = -1; dr <= 1; dr++) for (let dc = -1; dc <= 1; dc++) { if (!dr && !dc) continue; const rr = r + dr, cc = c + dc; if (rr >= 0 && rr < l.rows && cc >= 0 && cc < l.cols) out.push(rr * l.cols + cc); } return out; };
+  function place(safe) {
+    const ban = new Set([safe].concat(nb(safe))); let left = lv.mines;
+    while (left > 0) { const i = Math.floor(Math.random() * G.n); if (ban.has(i) || cells[i].m) continue; cells[i].m = true; left--; }
+    cells.forEach((c, i) => { c.a = nb(i).filter(j => cells[j].m).length; }); G.placed = true;
+  }
+  function reveal(i) {
+    const c = cells[i]; if (c.o || c.f) return;
+    if (!G.placed) { place(i); t0 = performance.now(); }
+    if (c.m) { lose(i); return; }
+    const stack = [i]; let n = 0;
+    while (stack.length) { const k = stack.pop(), q = cells[k]; if (q.o || q.f) continue; q.o = true; n++; if (q.a === 0) nb(k).forEach(j => { if (!cells[j].o && !cells[j].m) stack.push(j); }); }
+    if (n) tone(500 + Math.min(n, 20) * 12, 0.05, 'sine', 0.03);
+    checkWin();
+  }
+  function flag(i) { const c = cells[i]; if (c.o) return; c.f = !c.f; flags += c.f ? 1 : -1; tone(c.f ? 700 : 450, 0.06, 'square', 0.03); }
+  function chord(i) {
+    const c = cells[i]; if (!c.o || c.a === 0) return; const ns = nb(i); if (ns.filter(j => cells[j].f).length !== c.a) return;
+    ns.forEach(j => { if (!cells[j].f && !cells[j].o && st === 'play') reveal(j); });
+  }
+  function lose(i) {
+    st = 'over'; tEnd = performance.now(); boom = i; cells.forEach(c => { if (c.m) c.o = c.o || !c.f; });
+    for (let k = 0; k < 40; k++) { const a = Math.random() * TAU, v = 1 + Math.random() * 5; fx.push({ x: ox + (i % lv.cols) * lv.cs + lv.cs / 2, y: oy + Math.floor(i / lv.cols) * lv.cs + lv.cs / 2, vx: Math.cos(a) * v, vy: Math.sin(a) * v, life: 40, col: '#ff5566' }); }
+    tone(120, 0.5, 'sawtooth', 0.08, 40);
+  }
+  function checkWin() {
+    if (st !== 'play') return; if (cells.some(c => !c.m && !c.o)) return;
+    st = 'won'; tEnd = performance.now(); const ms = Math.round(tEnd - t0); cells.forEach(c => { if (c.m) c.f = true; }); flags = lv.mines;
+    if (!best[lv.id] || ms < best[lv.id]) { best[lv.id] = ms; newBest = true; saveBest(); }
+    if (lv.id === 'MEDIUM') { try { Hub.score('MINESWEEPER', ms); } catch (e) {} }
+    [523, 659, 784, 1047].forEach((f, k) => setTimeout(() => tone(f, 0.2, 'triangle', 0.05), k * 110));
+    for (let k = 0; k < 60; k++) fx.push({ x: W / 2, y: 100, vx: (Math.random() - 0.5) * 8, vy: -Math.random() * 4, life: 60, col: ['#ffd24a', '#66ff99', '#7ad8ff', '#ff66cc'][k % 4] });
+  }
+
+  function glow(t, x, y, s, col, al, bl) { ctx.textAlign = al || 'left'; ctx.font = `bold ${s}px monospace`; ctx.fillStyle = col; ctx.shadowColor = col; ctx.shadowBlur = bl || 0; ctx.fillText(t, x, y); ctx.shadowBlur = 0; }
+  function rr(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+  const FLAGBTN = { x: 690, y: 6, w: 100, h: 28 };
+  function menuBtn(i) { return { x: 100 + i * 210, y: 150, w: 190, h: 120 }; }
+
+  function draw() {
+    frame++; ctx.fillStyle = '#080614'; ctx.fillRect(0, 0, W, H);
+    if (st === 'menu') {
+      glow('NEON MINESWEEPER', W / 2, 62, 30, '#33e0d0', 'center', 14);
+      glow('Dig up every safe square. Never touch a mine!', W / 2, 92, 13, 'rgba(255,255,255,0.65)', 'center');
+      glow('MEDIUM times go on the leaderboard', W / 2, 112, 11, '#ffd24a', 'center');
+      LEVELS.forEach((l, i) => { const b = menuBtn(i), h = hoverB === i; ctx.strokeStyle = l.col; ctx.lineWidth = h ? 3 : 1.5; ctx.shadowColor = l.col; ctx.shadowBlur = h ? 20 : 8; ctx.fillStyle = h ? 'rgba(255,255,255,0.08)' : 'rgba(255,255,255,0.03)'; rr(b.x, b.y, b.w, b.h, 14); ctx.fill(); ctx.stroke(); ctx.shadowBlur = 0;
+        glow(l.id, b.x + b.w / 2, b.y + 38, 22, l.col, 'center', 8); glow(l.cols + ' x ' + l.rows + '   ' + l.mines + ' mines', b.x + b.w / 2, b.y + 64, 12, '#fff', 'center');
+        glow(best[l.id] ? 'best ' + secs(best[l.id]) : 'no time yet', b.x + b.w / 2, b.y + 96, 12, best[l.id] ? '#ffd24a' : 'rgba(255,255,255,0.4)', 'center'); });
+      glow('Right-click or F = flag      Click a number to dig around it      ESC = menu', W / 2, 320, 11, 'rgba(255,255,255,0.5)', 'center');
+      return;
+    }
+    // header
+    ctx.fillStyle = '#07041a'; ctx.fillRect(0, 0, W, 38); ctx.fillStyle = lv.col; ctx.shadowColor = lv.col; ctx.shadowBlur = 8; ctx.fillRect(0, 36, W, 2); ctx.shadowBlur = 0;
+    glow('MINES ' + Math.max(0, lv.mines - flags), 16, 25, 15, '#ff6677', 'left', 6);
+    const el = G.placed ? ((st === 'play' ? performance.now() : tEnd) - t0) : 0; glow(secs(el), W / 2, 25, 17, '#fff', 'center', 6);
+    glow(lv.id, 150, 25, 13, lv.col, 'left');
+    const fb = FLAGBTN; ctx.strokeStyle = flagMode ? '#ffd24a' : '#7ad8ff'; ctx.fillStyle = flagMode ? 'rgba(255,210,74,0.2)' : 'rgba(122,216,255,0.08)'; ctx.lineWidth = 2; rr(fb.x, fb.y, fb.w, fb.h, 8); ctx.fill(); ctx.stroke(); glow(flagMode ? 'FLAG: ON' : 'FLAG: OFF', fb.x + fb.w / 2, fb.y + 19, 12, flagMode ? '#ffd24a' : '#7ad8ff', 'center');
+    // board
+    const cs = lv.cs;
+    for (let i = 0; i < G.n; i++) {
+      const c = cells[i], x = ox + (i % lv.cols) * cs, y = oy + Math.floor(i / lv.cols) * cs, hv = hover === i && st === 'play';
+      if (!c.o) { ctx.fillStyle = hv ? '#2a3070' : '#161b4a'; ctx.fillRect(x + 1, y + 1, cs - 2, cs - 2); ctx.strokeStyle = 'rgba(102,136,255,0.5)'; ctx.lineWidth = 1; ctx.strokeRect(x + 1.5, y + 1.5, cs - 3, cs - 3);
+        if (c.f) { if (st === 'over' && !c.m) { glow('X', x + cs / 2, y + cs / 2 + 5, cs * 0.55, '#ff5566', 'center'); } else { ctx.fillStyle = '#ffd24a'; ctx.shadowColor = '#ffd24a'; ctx.shadowBlur = 8; ctx.beginPath(); ctx.moveTo(x + cs * 0.38, y + cs * 0.2); ctx.lineTo(x + cs * 0.78, y + cs * 0.38); ctx.lineTo(x + cs * 0.38, y + cs * 0.56); ctx.closePath(); ctx.fill(); ctx.fillRect(x + cs * 0.35, y + cs * 0.2, 2, cs * 0.6); ctx.shadowBlur = 0; } } }
+      else { ctx.fillStyle = c.m ? (i === boom ? '#7a1020' : '#2a0d18') : '#0a0c26'; ctx.fillRect(x + 1, y + 1, cs - 2, cs - 2);
+        if (c.m) { ctx.fillStyle = '#ff4466'; ctx.shadowColor = '#ff4466'; ctx.shadowBlur = 10; ctx.beginPath(); ctx.arc(x + cs / 2, y + cs / 2, cs * 0.26, 0, TAU); ctx.fill(); ctx.shadowBlur = 0; }
+        else if (c.a) glow(String(c.a), x + cs / 2, y + cs / 2 + cs * 0.17, cs * 0.55, NUMCOL[c.a], 'center', 4); }
+    }
+    fx.forEach(p => { p.x += p.vx; p.y += p.vy; p.vy += 0.12; p.life--; ctx.globalAlpha = Math.max(0, p.life / 40); ctx.fillStyle = p.col; ctx.fillRect(p.x, p.y, 4, 4); }); fx = fx.filter(p => p.life > 0); ctx.globalAlpha = 1;
+    if (st === 'over' || st === 'won') {
+      ctx.fillStyle = 'rgba(8,4,20,0.72)'; rr(W / 2 - 190, H / 2 - 56, 380, 112, 14); ctx.fill(); ctx.strokeStyle = st === 'won' ? '#66ff99' : '#ff5566'; ctx.lineWidth = 2; ctx.stroke();
+      glow(st === 'won' ? 'YOU WIN!' : 'BOOM!', W / 2, H / 2 - 14, 30, st === 'won' ? '#66ff99' : '#ff5566', 'center', 14);
+      if (st === 'won') glow(secs(tEnd - t0) + (newBest ? '   NEW BEST!' : '') + (lv.id === 'MEDIUM' ? '' : '   (MEDIUM counts for the leaderboard)'), W / 2, H / 2 + 14, 12, '#ffd24a', 'center');
+      glow('R = play again    ESC = pick size', W / 2, H / 2 + 40, 12, '#fff', 'center');
+    }
+  }
+
+  function pos(e) { const r = canvas.getBoundingClientRect(); return { x: (e.clientX - r.left) * (canvas.width / r.width), y: (e.clientY - r.top) * (canvas.height / r.height) }; }
+  function cellAt(p) { if (!G || st === 'menu') return -1; const c = Math.floor((p.x - ox) / lv.cs), r = Math.floor((p.y - oy) / lv.cs); return c >= 0 && c < lv.cols && r >= 0 && r < lv.rows ? r * lv.cols + c : -1; }
+  const inBtn = (p, b) => p.x >= b.x && p.x <= b.x + b.w && p.y >= b.y && p.y <= b.y + b.h;
+  function onMove(e) { const p = pos(e); if (st === 'menu') { hoverB = LEVELS.findIndex((l, i) => inBtn(p, menuBtn(i))); canvas.style.cursor = hoverB >= 0 ? 'pointer' : 'default'; } else { hover = cellAt(p); canvas.style.cursor = hover >= 0 || inBtn(p, FLAGBTN) ? 'pointer' : 'default'; } }
+  function onClick(e) {
+    const p = pos(e);
+    if (st === 'menu') { const i = LEVELS.findIndex((l, k) => inBtn(p, menuBtn(k))); if (i >= 0) newGame(LEVELS[i]); return; }
+    if (inBtn(p, FLAGBTN)) { flagMode = !flagMode; return; }
+    if (st !== 'play') return; const i = cellAt(p); if (i < 0) return;
+    if (flagMode) flag(i); else if (cells[i].o) chord(i); else reveal(i);
+  }
+  function onCtx(e) { e.preventDefault(); if (st !== 'play') return; const i = cellAt(pos(e)); if (i >= 0) flag(i); }
+  function onKey(e) {
+    if (e.code === 'Escape') { if (st === 'menu') { stop(); showMenu(); } else { st = 'menu'; canvas.style.cursor = 'default'; } return; }
+    if (st === 'menu') return;
+    if (e.code === 'KeyR') newGame(lv);
+    else if (e.code === 'KeyF' && !e.repeat) { if (hover >= 0 && st === 'play') flag(hover); else flagMode = !flagMode; }
+  }
+  function loop() { if (!running) return; animId = requestAnimationFrame(loop); draw(); }
+  function stop() {
+    running = false; if (animId) { cancelAnimationFrame(animId); animId = null; }
+    document.removeEventListener('keydown', onKey); canvas.removeEventListener('mousemove', onMove); canvas.removeEventListener('click', onClick); canvas.removeEventListener('contextmenu', onCtx); canvas.style.cursor = 'default';
+  }
+  function start() {
+    stop(); running = true; if (typeof hideTouchControls === 'function') hideTouchControls(); loadBest(); st = 'menu'; G = null; hoverB = -1; hover = -1; frame = 0;
+    document.addEventListener('keydown', onKey); canvas.addEventListener('mousemove', onMove); canvas.addEventListener('click', onClick); canvas.addEventListener('contextmenu', onCtx);
+    animId = requestAnimationFrame(loop);
+  }
+  return { start, stop, _dbg: () => ({ st, cells, lv, G, flags }) };
+})();
+
+</script>
+  <script>
 // ===== offline-play.js =====
 // Offline play for the three online-only games: the same game code runs on this computer and computer players (bots)
 // fill the other seats. OfflinePlay.make(gameId, title, color) gives an object with start()/stop() like every other game.
@@ -11515,6 +11857,29 @@ const OfflinePlay = (() => {
       }
       return none;
     },
+    c4(bot, s) {
+      const m = bot.mem; if (!s || s.ph !== 'play' || s.turn !== 1) { m.t = 0; m.pend = null; return { c: m.sel == null ? 3 : m.sel, d: m.d || 0 }; }
+      if (m.pend && m.pend.n === s.n) return m.pend.r;
+      m.t = (m.t || 0) + 1;
+      if (m.sel == null) m.sel = 3;
+      if (m.t < 40) { if (m.t % 9 === 0) m.sel = Math.max(0, Math.min(6, m.sel + (Math.random() < 0.5 ? -1 : 1))); return { c: m.sel, d: m.d || 0 }; }
+      const R = 6, C = 7, B = []; for (let i = 0; i < R * C; i++) B.push(s.B.charCodeAt(i) - 50);
+      const free = c => B[c] === -1, rowOf = c => { let r = R - 1; while (r >= 0 && B[r * C + c] !== -1) r--; return r; };
+      const wins = (r, c, who) => { for (const [dr, dc] of [[0, 1], [1, 0], [1, 1], [1, -1]]) { let n = 1; for (const sg of [1, -1]) { let a = r + dr * sg, b = c + dc * sg; while (a >= 0 && a < R && b >= 0 && b < C && B[a * C + b] === who) { n++; a += dr * sg; b += dc * sg; } } if (n >= 4) return true; } return false; };
+      const play = (c, who) => { const r = rowOf(c); B[r * C + c] = who; return r; }, undo = (r, c) => { B[r * C + c] = -1; };
+      const score = who => { let v = 0; for (let r = 0; r < R; r++) for (let c = 0; c < C; c++) { const x = B[r * C + c]; if (x === -1) continue; const w = 3 - Math.abs(c - 3); v += (x === who ? 1 : -1) * w; } return v; };
+      const ORDER = [3, 2, 4, 1, 5, 0, 6];
+      const search = (depth, who, me, alpha, beta) => {
+        let best = who === me ? -1e9 : 1e9, any = false;
+        for (const c of ORDER) { if (!free(c)) continue; any = true; const r = play(c, who); let v; if (wins(r, c, who)) v = (who === me ? 1 : -1) * (10000 + depth); else if (depth <= 1) v = score(me); else v = search(depth - 1, 1 - who, me, alpha, beta); undo(r, c);
+          if (who === me) { best = Math.max(best, v); alpha = Math.max(alpha, v); } else { best = Math.min(best, v); beta = Math.min(beta, v); } if (beta <= alpha) break; }
+        return any ? best : 0;
+      };
+      let pick = ORDER.find(free), bv = -1e9;
+      for (const c of ORDER) { if (!free(c)) continue; const r = play(c, 1); const v = wins(r, c, 1) ? 1e6 : search(4, 0, 1, -1e9, 1e9) + Math.random() * 2; undo(r, c); if (v > bv) { bv = v; pick = c; } }
+      if (Math.random() < 0.08) { const opts = ORDER.filter(free); pick = opts[Math.floor(Math.random() * opts.length)]; }
+      m.d = (m.d || 0) + 1; m.sel = pick; m.pend = { n: s.n, r: { c: pick, d: m.d } }; return m.pend.r;
+    },
     lights(bot, s) {
       const P = s.P.map(a => ({ id: a[0], x: a[1], y: a[2], caught: a[3], ang: a[4] })), me = P.find(p => p.id === bot.id), m = bot.mem; if (!me || me.caught) return { dx: 0, dy: 0, sneak: false };
       const sk = P.find(p => p.id === s.sk); bot.f++;
@@ -11546,6 +11911,7 @@ const OfflinePlay = (() => {
       else if (gid === 'zombie') { players = [{ id: 'me', name, team: 0, col: myCol }, { id: 'b1', name: 'BOT ALEX', team: 0 }, { id: 'b2', name: 'BOT SAM', team: 0 }]; settings = { diff: 1 }; bots = [{ id: 'b1' }, { id: 'b2' }]; }
       else if (gid === 'soccer') { players = [{ id: 'me', name, team: 0, col: myCol }, { id: 'b1', name: 'BOT ALEX', team: 0 }, { id: 'b2', name: 'BOT SAM', team: 1 }, { id: 'b3', name: 'BOT JO', team: 1 }]; settings = { size: 2, time: 120 }; bots = [{ id: 'b1', role: 'def' }, { id: 'b2', role: 'att' }, { id: 'b3', role: 'def' }]; }
       else if (gid === 'paint' || gid === 'race') { players = [{ id: 'me', name, team: 0, col: myCol }, { id: 'b1', name: 'BOT ALEX', team: 0 }, { id: 'b2', name: 'BOT SAM', team: 0 }, { id: 'b3', name: 'BOT JO', team: 0 }]; settings = { time: 60 }; bots = [{ id: 'b1' }, { id: 'b2' }, { id: 'b3' }]; }
+      else if (gid === 'c4') { players = [{ id: 'me', name, team: 0, col: myCol }, { id: 'b1', name: 'BOT ALEX', team: 1 }]; settings = {}; bots = [{ id: 'b1' }]; }
       else if (gid === 'party') { myId = 1; players = [{ id: 1, name, team: 0, col: myCol }, { id: 2, name: 'BOT ALEX', team: 0 }, { id: 3, name: 'BOT SAM', team: 0 }, { id: 4, name: 'BOT JO', team: 0 }]; settings = { list: ['react', 'mash', 'dodge', 'snake'] }; bots = [{ id: 2 }, { id: 3 }, { id: 4 }]; }
       else { players = [{ id: 'me', name, team: 0, col: myCol }, { id: 'b1', name: 'BOT ALEX', team: 0 }, { id: 'b2', name: 'BOT SAM', team: 0 }, { id: 'b3', name: 'BOT JO', team: 0 }]; settings = { rounds: 4, time: 60 }; bots = [{ id: 'b1' }, { id: 'b2' }, { id: 'b3' }]; }
       bots.forEach((b, i) => { b.mem = {}; b.f = i * 17; b.n = i; });
@@ -11586,7 +11952,7 @@ const OfflinePlay = (() => {
   }
   return { make };
 })();
-const CtfOffline = OfflinePlay.make('ctf'), PartyOffline = OfflinePlay.make('party'), SoccerOffline = OfflinePlay.make('soccer'), PaintOffline = OfflinePlay.make('paint'), RaceOffline = OfflinePlay.make('race'), ZombieOffline = OfflinePlay.make('zombie'), LightsOffline = OfflinePlay.make('lights');
+const CtfOffline = OfflinePlay.make('ctf'), PartyOffline = OfflinePlay.make('party'), SoccerOffline = OfflinePlay.make('soccer'), PaintOffline = OfflinePlay.make('paint'), RaceOffline = OfflinePlay.make('race'), ZombieOffline = OfflinePlay.make('zombie'), LightsOffline = OfflinePlay.make('lights'), C4Offline = OfflinePlay.make('c4');
 
 </script>
   <script>
@@ -12212,6 +12578,8 @@ const Tutorial = (() => {
     'NEON RACER': ['Race round the neon track. Drift for speed!', ['Steer: A/D or arrows, accelerate: W / UP, brake: S / DOWN', 'Hold SPACE to drift around corners, SHIFT to boost', 'Yellow pads = boost, purple oil = slippery! 6 tracks', 'Online: race up to 6 friends']],
     'NEON SOCCER': ['Online/offline football: score in the other goal.', ['WASD / arrows move, run into the ball to push it', 'SPACE kicks the ball when you are close', 'Most goals when time runs out wins', 'A tie goes to sudden death!']],
     'PAINT BATTLE': ['Paint more of the floor than everyone else.', ['WASD / arrows move, you paint where you walk', 'You can paint over other colours', 'SPACE = SPLAT, a big burst (short cooldown)', 'Most floor painted when time ends wins']],
+    'NEON CONNECT 4': ['Drop discs and connect four in a row.', ['Play a bot, or a friend online (rooms and codes)', 'A / D or arrows aim, SPACE / ENTER / S drops (or click a column)', 'Four in a row across, up or diagonal wins', 'Each win counts on the leaderboard']],
+    'MINESWEEPER': ['Dig up every safe square without touching a mine.', ['Click to dig, right-click (or F, or the FLAG button) to flag a mine', 'A number shows how many mines touch that square', 'Click a number with enough flags around it to dig the rest', 'Your first click is always safe. MEDIUM times go on the leaderboard']],
     'OBSTACLE RACE': ['Race down your lane past traps.', ['Hold D (or right arrow) to run', 'SPACE or W jumps over red blocks, saws and gaps', 'Hold S to duck under purple bars', 'Crashing knocks you back. First across the line wins']],
     'CAPTURE THE FLAG': ['Online team game: steal the enemy flag and bring it home.', ['WASD / arrows move, SPACE dash', 'Touch the enemy flag to grab it, carry it to your base', 'You can tag enemies only on your own half: they get stunned and drop the flag', 'You can only score while your own flag is at home']],
     'ZOMBIE WAVES': ['Online co-op: survive wave after wave of zombies.', ['WASD / arrows move, SPACE dash', 'Your gun fires by itself at the nearest zombie', 'After each wave press 1, 2 or 3 to pick an upgrade', 'Big boss zombie every 5 waves!']],
@@ -12334,9 +12702,9 @@ const Hub = (() => {
 
   // ── Local leaderboards (top 5 per game, saved in this browser) ──
   const SC = lsGet('arcade_scores', {}), AC = lsGet('arcade_ach', {});
-  const LOW = { 'REACTION TEST': 1, 'OBSTACLE RACE': 1 };
-  const fmtS = (t, v) => t === 'OBSTACLE RACE' ? (v / 1000).toFixed(1) + 's' : t === 'PAINT BATTLE' ? v + '%' : LOW[t] ? v + ' ms' : String(v);
-  const SCORE_TITLES = ['SPACE SHOOTER', 'PLATFORMER', 'PANCAKE FLIP', 'GRAVITY CHANGER', 'LASER DODGE', 'RHYTHM TAP', 'SNAKE', 'PINBALL', 'NEON DEFENSE', 'REACTION TEST', 'ZOMBIE WAVES', 'CAPTURE THE FLAG', 'LIGHTS OUT', 'NEON SOCCER', 'PAINT BATTLE', 'OBSTACLE RACE'];
+  const LOW = { 'REACTION TEST': 1, 'OBSTACLE RACE': 1, 'MINESWEEPER': 1 };
+  const fmtS = (t, v) => (t === 'OBSTACLE RACE' || t === 'MINESWEEPER') ? (v / 1000).toFixed(1) + 's' : t === 'NEON CONNECT 4' ? v + (v === 1 ? ' win' : ' wins') : t === 'PAINT BATTLE' ? v + '%' : LOW[t] ? v + ' ms' : String(v);
+  const SCORE_TITLES = ['SPACE SHOOTER', 'PLATFORMER', 'PANCAKE FLIP', 'GRAVITY CHANGER', 'LASER DODGE', 'RHYTHM TAP', 'SNAKE', 'PINBALL', 'NEON DEFENSE', 'REACTION TEST', 'ZOMBIE WAVES', 'CAPTURE THE FLAG', 'LIGHTS OUT', 'NEON SOCCER', 'PAINT BATTLE', 'OBSTACLE RACE', 'MINESWEEPER', 'NEON CONNECT 4'];
   const BIG = { 'SNAKE': 15, 'PINBALL': 5000, 'LASER DODGE': 300, 'SPACE SHOOTER': 2000 };
   const lastSc = {};
   function score(game, v) {
@@ -12355,7 +12723,7 @@ const Hub = (() => {
   const ACH = [
     { id: 'first', n: 'FIRST STEPS', d: 'Play any game', f: () => Object.keys(S.launch).length >= 1 },
     { id: 'explorer', n: 'EXPLORER', d: 'Play 5 different games', f: () => Object.keys(S.launch).length >= 5 },
-    { id: 'master', n: 'ARCADE MASTER', d: 'Play all 22 games', f: () => Object.keys(S.launch).length >= 22 },
+    { id: 'master', n: 'ARCADE MASTER', d: 'Play all 24 games', f: () => Object.keys(S.launch).length >= 24 },
     { id: 'marathon', n: 'MARATHON', d: 'Play for 30 minutes', f: () => S.total >= 1800 },
     { id: 'regular', n: 'REGULAR', d: 'Play for 2 hours', f: () => S.total >= 7200 },
     { id: 'online1', n: 'ONLINE DEBUT', d: 'Play an online match', f: () => S.online >= 1 },
@@ -12577,17 +12945,20 @@ const Hub = (() => {
   }
 
 
+  let scPage = 0;
   function drawScores() {
-    bg('LEADERBOARDS', '#ffd24a'); txt('your best 5 scores in each game (saved in this browser)', W / 2, 78, 11, 'rgba(255,255,255,0.5)', 'center');
-    SCORE_TITLES.forEach((t, i) => {
+    bg('LEADERBOARDS', '#ffd24a'); txt('your best 5 scores in each game (saved in your account)', W / 2, 78, 11, 'rgba(255,255,255,0.5)', 'center');
+    SCORE_TITLES.slice(scPage * 16, scPage * 16 + 16).forEach((t, i) => {
       const c = i % 4, r = Math.floor(i / 4), x = 14 + c * 193, y = 84 + r * 68, g = GAMES.find(q => q.title === t), col = g ? g.color : '#7ad8ff', L = SC[t] || [];
       ctx.strokeStyle = col; ctx.globalAlpha = L.length ? 0.9 : 0.35; ctx.lineWidth = 1.5; rr(x, y, 180, 64, 8); ctx.stroke(); ctx.globalAlpha = 1;
       txt(t, x + 8, y + 12, 9, col, 'left', true);
       if (!L.length) txt('no scores yet', x + 8, y + 38, 10, 'rgba(255,255,255,0.35)');
       L.forEach((e, k) => { const yy = y + 23 + k * 8.4; txt((k + 1) + '.', x + 8, yy, 8, k === 0 ? '#ffd24a' : 'rgba(255,255,255,0.6)'); txt(fmtS(t, e.v), x + 24, yy, 8, k === 0 ? '#ffd24a' : '#fff', 'left', k === 0); txt(e.d.slice(5), x + 172, yy, 7, 'rgba(255,255,255,0.35)', 'right'); });
     });
-    txt('Not here: Tank, Boost Ball, Racer, Brawler, Neon Cookie, Party Mode', 400, 366, 10, 'rgba(255,255,255,0.4)', 'center');
+    if (scPage === 0) txt('Not here: Tank, Boost Ball, Racer, Brawler, Neon Cookie, Party Mode', 352, 374, 9, 'rgba(255,255,255,0.4)', 'center');
     button(30, 360, 110, 28, 'BACK', '#aaaaaa', close);
+    if (typeof Account !== 'undefined' && Account.user()) button(566, 360, 100, 28, 'WORLD', '#66ff99', () => Account.board(), { size: 12 });
+    if (SCORE_TITLES.length > 16) button(676, 360, 104, 28, scPage ? '< PAGE 1' : 'PAGE 2 >', '#7ad8ff', () => { scPage = 1 - scPage; }, { size: 12 });
   }
   function drawTrophies() {
     bg('TROPHIES', '#ffd24a'); const n = ACH.filter(a => AC[a.id]).length; txt(n + ' / ' + ACH.length + ' unlocked', W / 2, 78, 12, '#ffd24a', 'center', true);
@@ -12599,14 +12970,16 @@ const Hub = (() => {
     });
     button(660, 360, 110, 28, 'BACK', '#aaaaaa', close);
   }
-  const PAL = ['#33aaff', '#ff4488', '#78d94c', '#ffd24a', '#b266ff', '#ff8833', '#22ddb8', '#ff4455'];
-  const PALN = ['BLUE', 'PINK', 'GREEN', 'YELLOW', 'PURPLE', 'ORANGE', 'TEAL', 'RED'];
+  const PAL = ['#33aaff', '#ff4488', '#78d94c', '#ffd24a', '#b266ff', '#ff8833', '#22ddb8', '#ff4455', '#c6ff00', '#aef0ff', '#ffb300'];
+  const PALN = ['BLUE', 'PINK', 'GREEN', 'YELLOW', 'PURPLE', 'ORANGE', 'TEAL', 'RED', 'LIME', 'ICE', 'GOLD'];
+  const PALU = [0, 0, 0, 0, 0, 0, 0, 0, 3, 7, 30];   // streak days needed (best daily streak) to use each colour
+  const palOk = i => S.streak.best >= PALU[i];
   function drawColour() {
     bg('YOUR COLOUR', SET.col >= 0 ? PAL[SET.col] : '#7ad8ff'); txt('Your car, snake and fighter use this colour in online games.', W / 2, 96, 12, 'rgba(255,255,255,0.65)', 'center'); txt('(if a friend picks the same one, one of you gets a different colour)', W / 2, 114, 10, 'rgba(255,255,255,0.4)', 'center');
-    PAL.forEach((c, i) => { const x = 60 + (i % 4) * 160, y = 140 + Math.floor(i / 4) * 90, on = SET.col === i; btns.push({ x, y, w: 140, h: 76, fn: () => { SET.col = i; saveSettings(); unlock('colour'); }, off: false });
-      ctx.fillStyle = c; ctx.shadowColor = c; ctx.shadowBlur = on ? 22 : 8; rr(x, y, 140, 76, 12); ctx.fill(); ctx.shadowBlur = 0; if (on) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; rr(x - 3, y - 3, 146, 82, 14); ctx.stroke(); }
-      txt(PALN[i] + (on ? '  ✓' : ''), x + 70, y + 44, 14, '#000', 'center', true); });
-    button(300, 322, 200, 30, SET.col < 0 ? 'AUTO  ✓' : 'AUTO (game picks)', '#7ad8ff', () => { SET.col = -1; saveSettings(); }, { size: 11 });
+    PAL.forEach((c, i) => { const x = 60 + (i % 4) * 160, y = 126 + Math.floor(i / 4) * 62, on = SET.col === i, ok = palOk(i); if (ok) btns.push({ x, y, w: 140, h: 52, fn: () => { SET.col = i; saveSettings(); unlock('colour'); }, off: false });
+      ctx.globalAlpha = ok ? 1 : 0.35; ctx.fillStyle = c; ctx.shadowColor = c; ctx.shadowBlur = on ? 22 : 8; rr(x, y, 140, 52, 12); ctx.fill(); ctx.shadowBlur = 0; ctx.globalAlpha = 1; if (on) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 3; rr(x - 3, y - 3, 146, 58, 14); ctx.stroke(); }
+      if (ok) txt(PALN[i] + (on ? '  ✓' : ''), x + 70, y + 32, 14, '#000', 'center', true); else { txt('LOCKED', x + 70, y + 24, 12, '#fff', 'center', true); txt(PALU[i] + ' day daily streak', x + 70, y + 40, 9, '#fff', 'center'); } });
+    txt('Reach a daily streak (DAILY tab) to unlock LIME, ICE and GOLD. Your best streak: ' + S.streak.best, W / 2, 316, 10, 'rgba(255,255,255,0.45)', 'center'); button(300, 326, 200, 30, SET.col < 0 ? 'AUTO  ✓' : 'AUTO (game picks)', '#7ad8ff', () => { SET.col = -1; saveSettings(); }, { size: 11 });
     button(30, 360, 110, 28, 'BACK', '#aaaaaa', () => open('settings'));
   }
 
@@ -12630,6 +13003,7 @@ const Hub = (() => {
     txt('MOST PLAYED', 40, 160, 12, '#7ad8ff', 'left', true);
     if (!top.length) txt('Play some games and your stats show up here!', W / 2, 250, 14, 'rgba(255,255,255,0.5)', 'center');
     top.forEach((t, i) => { const y = 172 + i * 22; txt(t, 40, y + 12, 11, '#fff'); bar(210, y + 3, 380, 10, S.secs[t] / max, '#7ad8ff'); txt(fmt(S.secs[t]), 600, y + 12, 11, '#fff'); txt('x' + (S.launch[t] || 0), 690, y + 12, 11, 'rgba(255,255,255,0.5)'); });
+    if (typeof Account !== 'undefined' && Account.user()) { button(560, 360, 110, 28, 'MY PROFILE', '#ffd24a', () => Account.profile(Account.user()), { size: 11 }); button(676, 360, 104, 28, 'FIND PLAYER', '#66ff99', () => Account.profile(''), { size: 11 }); }
     button(30, 360, 110, 28, 'BACK', '#aaaaaa', close);
   }
 
@@ -12648,7 +13022,8 @@ const Hub = (() => {
     bg('DAILY CHALLENGE', '#ffd24a'); const c = challenge(), D = S.daily;
     txt('TODAY’S GOAL', W / 2, 115, 12, 'rgba(255,255,255,0.55)', 'center'); glow(c.text, W / 2, 160, 26, '#ffd24a', 'center', 10);
     bar(200, 190, 400, 18, c.cur / c.goal, D.done ? '#66ff99' : '#ffd24a'); txt(D.done ? 'COMPLETE ✓' : c.fmt(Math.min(c.cur, c.goal * 99)), W / 2, 240, 16, D.done ? '#66ff99' : '#fff', 'center', true);
-    txt('Streak: ' + S.streak.n + ' day' + (S.streak.n === 1 ? '' : 's') + '    Best: ' + S.streak.best, W / 2, 285, 14, '#fff', 'center'); txt('A new challenge appears every day. Finish one each day to build your streak!', W / 2, 315, 11, 'rgba(255,255,255,0.5)', 'center');
+    txt('Streak: ' + S.streak.n + ' day' + (S.streak.n === 1 ? '' : 's') + '    Best: ' + S.streak.best, W / 2, 285, 14, '#fff', 'center'); txt('A new challenge appears every day. Finish one each day to build your streak!', W / 2, 308, 11, 'rgba(255,255,255,0.5)', 'center');
+    const nx = [3, 7, 30].find(d => S.streak.best < d), nm = { 3: 'LIME', 7: 'ICE', 30: 'GOLD' }; txt(nx ? 'Next colour reward: ' + nm[nx] + ' at ' + nx + ' days (best so far ' + S.streak.best + ')' : 'All streak colours unlocked: LIME, ICE and GOLD!', W / 2, 330, 12, '#66ff99', 'center', true);
     button(30, 360, 110, 28, 'BACK', '#aaaaaa', close);
   }
   // friends
@@ -12712,7 +13087,7 @@ const Hub = (() => {
   function stopLoop() { running = false; if (animId) cancelAnimationFrame(animId); animId = null; document.removeEventListener('keydown', onKey); canvas.removeEventListener('mousemove', onMove); canvas.removeEventListener('click', onClick); canvas.style.cursor = 'default'; }
   function close() { fClose(); stopLoop(); showMenu(); }
   document.addEventListener('paste', (e) => { if (running && screen === 'music') { const t = (e.clipboardData && e.clipboardData.getData('text')) || ''; mInput = (mInput + t.trim()).slice(0, 200); e.preventDefault(); } });
-  function open(id) { stopLoop(); running = true; screen = id; frame = 0; input = ''; hov = null; hideTouchControls(); document.addEventListener('keydown', onKey); canvas.addEventListener('mousemove', onMove); canvas.addEventListener('click', onClick); if (id === 'friends') { fwhere = []; pendingAdd = null; fmsg = ''; fmsgT = 0; fConnect(); } animId = requestAnimationFrame(loop); }
+  function open(id) { stopLoop(); running = true; screen = id; frame = 0; if (id === 'scores') scPage = 0; input = ''; hov = null; hideTouchControls(); document.addEventListener('keydown', onKey); canvas.addEventListener('mousemove', onMove); canvas.addEventListener('click', onClick); if (id === 'friends') { fwhere = []; pendingAdd = null; fmsg = ''; fmsgT = 0; fConnect(); } animId = requestAnimationFrame(loop); }
 
   // ── Phone controls: on-screen buttons that press the same keys as a keyboard ──
   const pad = document.createElement('div');
@@ -12728,7 +13103,7 @@ const Hub = (() => {
   document.body.appendChild(pad);
   setInterval(() => { const want = (SET.touch === 'on' || (SET.touch === 'auto' && isTouch)) && typeof menuAnimFrame !== 'undefined' && !menuAnimFrame && !running; pad.style.display = want ? 'block' : 'none'; if (want) pad.lastChild.style.top = (-(window.innerHeight) + 14) + 'px'; }, 300);
 
-  return { rep, weekly, WS, drawButtons, cardMark, sortGames, Stats, open, SET, score, event, pop, PAL, myCol: () => SET.col };
+  return { rep, weekly, WS, drawButtons, cardMark, sortGames, Stats, open, SET, score, event, pop, PAL, myCol: () => SET.col, fmtS, fmtT: fmt, ACH, SCORE_TITLES, LOW, palOk, GAMES: () => GAMES };
 })();
 
 </script>

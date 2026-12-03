@@ -22,6 +22,7 @@ const GAMES = {
   soccer:  { name: 'Neon Soccer', teams: true, maxPer: 3 },
   paint:   { name: 'Paint Battle', teams: false, max: 6 },
   race:    { name: 'Obstacle Race', teams: false, max: 6 },
+  c4:      { name: 'Neon Connect 4', teams: false, max: 2 },
 };
 const BAD = ['fuck', 'shit', 'bitch', 'cunt', 'dick', 'cock', 'penis', 'vagina', 'porn', 'sex', 'nigg', 'fag', 'rape', 'nazi', 'hitler', 'whore', 'slut', 'ass', 'damn', 'piss', 'boob', 'nude'];
 
@@ -59,6 +60,10 @@ const store = (() => {
       if (users) { if (await users.findOne({ _id: doc._id })) return false; try { await users.insertOne(doc); } catch (e) { console.log('rename insert failed: ' + (e && e.message)); if (e && e.code === 11000) return { err: 'duplicate on ' + JSON.stringify((e.keyPattern || e.keyValue || e.message || '')).slice(0, 80) }; throw e; } await users.deleteOne({ _id: oldId }); await sessions.updateMany({ user: oldId }, { $set: { user: doc._id } }); return true; }
       if (mem.users.has(doc._id)) return false; mem.users.set(doc._id, doc); mem.users.delete(oldId); for (const v of mem.sessions.values()) if (v.user === oldId) v.user = doc._id; return true;
     },
+    async allSummary() {
+      if (users) return await users.find({}, { projection: { name: 1, created: 1, updated: 1, 'data.arcade_scores': 1 } }).toArray();
+      return [...mem.users.values()].map(u => ({ _id: u._id, name: u.name, created: u.created, updated: u.updated, data: { arcade_scores: (u.data || {}).arcade_scores } }));
+    },
     async getUser(id) { return users ? await users.findOne({ _id: id }) : memUser(id); },
     async createUser(doc) { if (users) { try { await users.insertOne(doc); return true; } catch (e) { if (e && e.code === 11000) return false; throw e; } } if (mem.users.has(doc._id)) return false; mem.users.set(doc._id, doc); return true; },
     async patchUser(id, set, unset) {
@@ -75,6 +80,23 @@ const normA = a => String(a || '').toLowerCase().replace(/[^a-z0-9]/g, '');
 const cleanQ = q => String(q || '').replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 80);
 async function qFields(q, a) { const salt = crypto.randomBytes(16), h = await scrypt(normA(a), salt); return { q, qsalt: salt.toString('hex'), qhash: h.toString('hex'), qtries: 0, qlock: 0 }; }
 const ADMINS = (process.env.ADMIN_USERS || 'emotionalfly8583,bbossaus,b_bossaus').toLowerCase().split(',').map(x => x.trim()).filter(Boolean);
+const LOWG = new Set(['REACTION TEST', 'OBSTACLE RACE', 'MINESWEEPER']);
+const pj = v => { try { const o = JSON.parse(v); return o && typeof o === 'object' ? o : null; } catch (e) { return null; } };
+let lbCache = { t: 0, v: null };
+async function leaderboards() {
+  if (lbCache.v && Date.now() - lbCache.t < 8000) return lbCache.v;
+  const rows = await store.allSummary(), games = {};
+  for (const u of rows) {
+    const sc = pj(u.data && u.data.arcade_scores); if (!sc) continue;
+    for (const g of Object.keys(sc)) {
+      const L = Array.isArray(sc[g]) ? sc[g].filter(e => e && Number.isFinite(+e.v)) : []; if (!L.length || g.length > 30) continue;
+      const best = L.reduce((b, e) => (LOWG.has(g) ? +e.v < +b.v : +e.v > +b.v) ? e : b);
+      (games[g] || (games[g] = [])).push({ name: u.name, v: +best.v, d: String(best.d || '').slice(0, 10) });
+    }
+  }
+  for (const g of Object.keys(games)) { games[g].sort((a, b) => LOWG.has(g) ? a.v - b.v : b.v - a.v); games[g].length = Math.min(games[g].length, 10); }
+  lbCache = { t: Date.now(), v: games }; return games;
+}
 const tries = new Map();   // ip -> [timestamps] (login/register rate limit)
 function limited(ip) { const now = Date.now(), a = (tries.get(ip) || []).filter(t => now - t < 60000); a.push(now); tries.set(ip, a); if (tries.size > 5000) tries.clear(); return a.length > 12; }
 function readBody(req, max) { return new Promise((ok, no) => { let n = 0; const ch = []; req.on('data', c => { n += c.length; if (n > max) { no(new Error('too big')); req.destroy(); } else ch.push(c); }); req.on('end', () => ok(Buffer.concat(ch).toString('utf8'))); req.on('error', no); }); }
@@ -137,6 +159,16 @@ async function api(req, res, url) {
       const set = {}, unset = [], clean = cleanSet(b.set); for (const k in clean) set['data.' + encKey(k)] = clean[k];
       if (Array.isArray(b.del)) b.del.slice(0, 500).forEach(k => { if (typeof k === 'string' && k.length < 120) unset.push('data.' + encKey(k)); });
       const updated = Date.now(); set.updated = updated; await store.patchUser(a.u._id, set, unset); return jsend(res, 200, { updated });
+    }
+    if (req.method === 'GET' && url === '/api/leaderboard') return jsend(res, 200, { games: await leaderboards() });
+    if (req.method === 'POST' && url === '/api/profile') {
+      let b; try { b = JSON.parse(await readBody(req, 2048)); } catch (e) { return jsend(res, 400, { error: 'Bad request.' }); }
+      const id = String(b.user || '').trim().toLowerCase(); if (!USER_RE.test(id)) return jsend(res, 400, { error: 'Type a username (3 to 16 letters, numbers or _).' });
+      const u = await store.getUser(id); if (!u) return jsend(res, 404, { error: 'No player with that username.' });
+      const d = decodeData(u.data || {}), st = pj(d.arcade_stats) || {}, ach = pj(d.arcade_ach) || {}, sc = pj(d.arcade_scores) || {};
+      const secs = st.secs && typeof st.secs === 'object' ? Object.entries(st.secs).filter(e => Number.isFinite(+e[1])).sort((x, y) => y[1] - x[1]).slice(0, 8).map(e => [String(e[0]).slice(0, 30), +e[1]]) : [];
+      const scores = {}; for (const g of Object.keys(sc)) { const L = Array.isArray(sc[g]) ? sc[g].filter(e => e && Number.isFinite(+e.v)) : []; if (L.length && g.length <= 30) scores[g] = (LOWG.has(g) ? Math.min : Math.max)(...L.map(e => +e.v)); }
+      return jsend(res, 200, { name: u.name, joined: u.created || 0, last: u.updated || 0, total: +st.total || 0, games: st.launch ? Object.keys(st.launch).length : 0, online: +st.online || 0, streak: { n: +(st.streak && st.streak.n) || 0, best: +(st.streak && st.streak.best) || 0 }, secs, ach: Object.keys(ach).slice(0, 60), scores, me: u._id === a.u._id });
     }
     if (req.method === 'GET' && url === '/api/admin/players') {
       if (!ADMINS.includes(a.u._id)) return jsend(res, 403, { error: 'Not allowed.' });
@@ -315,7 +347,7 @@ wss.on('connection', (ws) => {
     if (!m || typeof m.t !== 'string') return;
     const room = c.room ? rooms.get(c.room) : null;
     switch (m.t) {
-      case 'hello': c.name = cleanName(m.name); c.col = (Number.isInteger(m.col) && m.col >= 0 && m.col < 8) ? m.col : -1; send(c, { t: 'welcome', id: c.id, name: c.name }); if (room) broadcastRoom(room); break;
+      case 'hello': c.name = cleanName(m.name); c.col = (Number.isInteger(m.col) && m.col >= 0 && m.col < 11) ? m.col : -1; send(c, { t: 'welcome', id: c.id, name: c.name }); if (room) broadcastRoom(room); break;
       case 'list': send(c, { t: 'rooms', list: publicList(m.game) }); break;
       case 'create': {
         if (room) leaveRoom(c);
